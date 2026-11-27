@@ -13,6 +13,9 @@ import {
   type TranslationRunEvent,
 } from './translation-run-gate';
 
+// Keep a leading dot attached to a word or number, e.g. .NET or .5.
+const LEADING_SUBTITLE_PUNCTUATION = /^(?:[\s,!?;:…。，！？；：、]|\.{2,}|\.(?![\p{L}\p{N}]))+/u;
+
 // Chrome API 类型声明
 declare const chrome: {
   runtime: {
@@ -723,9 +726,8 @@ export class YouTubeSubtitleOverlay {
     if (this.englishSubtitles.length > 0) {
       const englishSubtitle = this.findCurrentSubtitle(currentTime, this.englishSubtitles);
       if (englishSubtitle) {
-        // Keep a leading dot attached to a word or number, e.g. .NET or .5.
         englishText = englishSubtitle.text
-          .replace(/^(?:[\s,!?;:…。，！？；：、]|\.{2,}|\.(?![\p{L}\p{N}]))+/u, '')
+          .replace(LEADING_SUBTITLE_PUNCTUATION, '')
           .replace(/[\s.,!?;:…。，！？；：、]+$/, '');
       }
     }
@@ -733,7 +735,7 @@ export class YouTubeSubtitleOverlay {
     if (this.chineseSubtitles.length > 0) {
       const chineseSubtitle = this.findCurrentSubtitle(currentTime, this.chineseSubtitles);
       if (chineseSubtitle) {
-        chineseText = chineseSubtitle.text;
+        chineseText = chineseSubtitle.text.replace(LEADING_SUBTITLE_PUNCTUATION, '');
       }
     }
 

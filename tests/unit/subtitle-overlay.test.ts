@@ -65,18 +65,19 @@ describe('字幕叠层', () => {
   });
 });
 
-it('显示英文字幕时清理首尾标点，保留句内标点和词中的符号', async () => {
+it('显示双语字幕时清理英文首尾和中文开头的多余标点', async () => {
   const { YouTubeSubtitleOverlay } = await import('../../src/extension/content.js');
   const english = { textContent: '', style: { display: 'none' } };
   const chinese = { textContent: '', style: { display: 'none' } };
-  const chineseText = '我使用这些代理。';
+  const chineseText = '另外，如果你这样使用，这可能存在数据泄露的可能性。';
+  const chineseSubtitle = { startTime: 0, endTime: 2, text: ` 。 ${chineseText}` };
   const instance = Object.assign(Object.create(YouTubeSubtitleOverlay.prototype), {
     currentVideo: { currentTime: 1 },
     overlayElement: { style: { display: 'none' } },
     englishElement: english,
     chineseElement: chinese,
     isEnabled: true,
-    chineseSubtitles: [{ startTime: 0, endTime: 2, text: chineseText }],
+    chineseSubtitles: [chineseSubtitle],
   });
 
   for (const [source, expected] of [
@@ -93,6 +94,7 @@ it('显示英文字幕时清理首尾标点，保留句内标点和词中的符�
   }
   expect(english.style.display).toBe('none');
   expect(chinese.style.display).toBe('inline');
+  expect(chineseSubtitle.text).toBe(` 。 ${chineseText}`);
 });
 
 it('重复帧不写 DOM、不读取布局，重叠字幕和跳转保持倒序选择语义', async () => {
