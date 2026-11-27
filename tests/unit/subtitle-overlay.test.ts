@@ -65,6 +65,36 @@ describe('字幕叠层', () => {
   });
 });
 
+it('显示英文字幕时清理首尾标点，保留句内标点和词中的符号', async () => {
+  const { YouTubeSubtitleOverlay } = await import('../../src/extension/content.js');
+  const english = { textContent: '', style: { display: 'none' } };
+  const chinese = { textContent: '', style: { display: 'none' } };
+  const chineseText = '我使用这些代理。';
+  const instance = Object.assign(Object.create(YouTubeSubtitleOverlay.prototype), {
+    currentVideo: { currentTime: 1 },
+    overlayElement: { style: { display: 'none' } },
+    englishElement: english,
+    chineseElement: chinese,
+    isEnabled: true,
+    chineseSubtitles: [{ startTime: 0, endTime: 2, text: chineseText }],
+  });
+
+  for (const [source, expected] of [
+    [' , but I use Claude, Cursor, or Codex. ', 'but I use Claude, Cursor, or Codex'],
+    ['… , .NET is version 8.0?!', '.NET is version 8.0'],
+    ["...don't change C++", "don't change C++"],
+    ['， … ?', ''],
+  ]) {
+    instance.englishSubtitles = [{ startTime: 0, endTime: 2, text: source }];
+    instance.updateSubtitle();
+    expect(english.textContent).toBe(expected);
+    expect(chinese.textContent).toBe(chineseText);
+    expect(instance.englishSubtitles[0].text).toBe(source);
+  }
+  expect(english.style.display).toBe('none');
+  expect(chinese.style.display).toBe('inline');
+});
+
 it('重复帧不写 DOM、不读取布局，重叠字幕和跳转保持倒序选择语义', async () => {
   const { YouTubeSubtitleOverlay } = await import('../../src/extension/content.js');
   const writes = vi.fn();

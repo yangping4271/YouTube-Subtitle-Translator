@@ -723,7 +723,10 @@ export class YouTubeSubtitleOverlay {
     if (this.englishSubtitles.length > 0) {
       const englishSubtitle = this.findCurrentSubtitle(currentTime, this.englishSubtitles);
       if (englishSubtitle) {
-        englishText = englishSubtitle.text;
+        // Keep a leading dot attached to a word or number, e.g. .NET or .5.
+        englishText = englishSubtitle.text
+          .replace(/^(?:[\s,!?;:…。，！？；：、]|\.{2,}|\.(?![\p{L}\p{N}]))+/u, '')
+          .replace(/[\s.,!?;:…。，！？；：、]+$/, '');
       }
     }
 
