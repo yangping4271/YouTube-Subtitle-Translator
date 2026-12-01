@@ -10,6 +10,7 @@ import type {
   ApiConfig,
   ApiProviderConfig,
   TranslatorConfig,
+  TranslationPreferences,
 } from '../types';
 import { DEFAULT_CONCURRENCY } from '../utils/concurrency.js';
 import { getApiEndpointValidationError } from '../utils/api-url.js';
@@ -36,6 +37,22 @@ declare const chrome: {
     };
   };
 };
+
+/** 默认翻译偏好：默认自动检测英文视频并按需翻译 */
+export const DEFAULT_TRANSLATION_PREFERENCES: TranslationPreferences = {
+  triggerMode: 'auto',
+  translationMode: 'on-demand',
+};
+
+/** 规范化翻译偏好设置 */
+export function normalizeTranslationPreferences(
+  preferences?: Partial<TranslationPreferences> | null
+): TranslationPreferences {
+  return {
+    triggerMode: preferences?.triggerMode === 'manual' ? 'manual' : 'auto',
+    translationMode: preferences?.translationMode === 'full' ? 'full' : 'on-demand',
+  };
+}
 
 /** 默认 API 配置 */
 export const DEFAULT_API_CONFIG: ApiConfig = {
@@ -254,6 +271,8 @@ declare global {
       getDefaultChineseSettings: typeof getDefaultChineseSettings;
       isEmptySettings: typeof isEmptySettings;
       DEFAULT_API_CONFIG: typeof DEFAULT_API_CONFIG;
+      DEFAULT_TRANSLATION_PREFERENCES: typeof DEFAULT_TRANSLATION_PREFERENCES;
+      normalizeTranslationPreferences: typeof normalizeTranslationPreferences;
       isDefaultApiProviderId: typeof isDefaultApiProviderId;
       normalizeConcurrency: PopupConfigBridge['normalizeConcurrency'];
       getModelConcurrencyLimit: typeof getModelConcurrencyLimit;
@@ -274,6 +293,8 @@ if (typeof window !== 'undefined') {
     getDefaultChineseSettings,
     isEmptySettings,
     DEFAULT_API_CONFIG,
+    DEFAULT_TRANSLATION_PREFERENCES,
+    normalizeTranslationPreferences,
     isDefaultApiProviderId,
     ...popupConfigBridge,
     testApiProvider,

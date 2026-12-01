@@ -6,6 +6,7 @@ import {
   rewriteTranscriptParamsVideoId,
   rewriteTranscriptPanelParamsVideoId,
 } from '../core/youtube-transcript-params.js';
+import { detectOriginalEnglishFromPlayerResponse } from '../core/video-language.js';
 
 interface YouTubeEngagementPanel extends HTMLElement {
   visibility?: string;
@@ -241,6 +242,36 @@ window.addEventListener('YTSP_OpenTranscript', () => {
 
 window.addEventListener('YTSP_StartTranslation', () => {
   window.postMessage({ type: 'YTSP_StartTranslation' }, '*');
+});
+
+window.addEventListener('YTSP_DetectVideoLanguage', (event) => {
+  const pageWindow = window as YouTubePageWindow;
+  const player = document.getElementById('movie_player') as YouTubePlayerElement | null;
+  const requestedVideoId = (
+    event as CustomEvent<{ videoId?: unknown }>
+  ).detail?.videoId;
+  const videoId = typeof requestedVideoId === 'string' ? requestedVideoId : undefined;
+  const playerVideoId = player?.getVideoData?.()?.video_id;
+
+  if (videoId && typeof playerVideoId === 'string' && videoId !== playerVideoId) {
+    window.postMessage({
+      type: 'YTSP_VideoLanguageResponse',
+      payload: {
+        status: 'unavailable',
+        videoId,
+        hasEnglishTrack: false,
+        isOriginalEnglish: false,
+      },
+    }, '*');
+    return;
+  }
+
+  const playerResponse = player?.getPlayerResponse?.() || pageWindow.ytInitialPlayerResponse;
+  const detection = detectOriginalEnglishFromPlayerResponse(playerResponse, videoId);
+  window.postMessage({
+    type: 'YTSP_VideoLanguageResponse',
+    payload: detection,
+  }, '*');
 });
 
 window.addEventListener('YTSP_MarkTranscriptPanel', (event) => {

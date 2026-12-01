@@ -190,6 +190,27 @@ export interface TranslationContext {
   aiSummary?: string | null;
 }
 
+/** 触发方式：手动点击或检测到英文视频时自动启动 */
+export type TranslationTriggerMode = 'manual' | 'auto';
+
+/** 翻译方式：一次性完整翻译或跟随播放进度按需翻译 */
+export type TranslationMode = 'full' | 'on-demand';
+
+/** 翻译偏好设置 */
+export interface TranslationPreferences {
+  triggerMode: TranslationTriggerMode;
+  translationMode: TranslationMode;
+}
+
+/** 页面视频原始语言检测结果 */
+export interface VideoLanguageDetection {
+  status: 'ready' | 'unavailable';
+  videoId?: string;
+  hasEnglishTrack: boolean;
+  isOriginalEnglish: boolean;
+  sourceLanguage?: string;
+}
+
 /** 视频字幕缓存数据 */
 export interface VideoSubtitleData {
   videoId: string;
@@ -197,6 +218,10 @@ export interface VideoSubtitleData {
   englishSubtitles?: SimpleSubtitleEntry[];
   chineseSubtitles?: SimpleSubtitleEntry[];
   subtitleData?: SimpleSubtitleEntry[];
+  mode?: TranslationMode;
+  isComplete?: boolean;
+  completedBatchIndices?: number[];
+  totalBatches?: number;
 }
 
 /** 翻译进度状态 */
@@ -209,4 +234,7 @@ export interface TranslationProgress {
   total?: number;
   error?: string;
   timestamp?: number;
+  mode?: TranslationMode;
+  /** 按需模式下会话是否仍在跟随播放（即使当前没有在途请求） */
+  activeSession?: boolean;
 }

@@ -5,15 +5,21 @@ import {
   normalizeSubtitleTiming,
 } from '../core/subtitle-acquisition.js';
 import type {
+  SubtitleAcquisitionOptions,
   SubtitleAcquisitionReport,
   SubtitleAcquisitionResult,
 } from '../core/subtitle-acquisition.js';
-import type { SimpleSubtitleEntry } from '../types/index.js';
+import type { SimpleSubtitleEntry, VideoLanguageDetection } from '../types/index.js';
 import { normalizeSubtitleFetchErrorMessage } from './subtitle-fetch-log.js';
 
 interface WindowTranscriptPanelMessage {
   type: 'YTSP_TranscriptPanelResponse';
   payload: unknown;
+}
+
+interface WindowVideoLanguageMessage {
+  type: 'YTSP_VideoLanguageResponse';
+  payload?: VideoLanguageDetection;
 }
 
 interface QueryElementLike {
@@ -606,8 +612,50 @@ const defaultSubtitleAcquirer = createYouTubeSubtitleAcquirer({
   reportAcquisition,
 });
 
+export function detectYouTubeVideoLanguage(
+  videoId: string,
+  timeoutMs = 2000
+): Promise<VideoLanguageDetection> {
+  return new Promise((resolve) => {
+    const fallback: VideoLanguageDetection = {
+      status: 'unavailable',
+      videoId,
+      hasEnglishTrack: false,
+      isOriginalEnglish: false,
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      window.removeEventListener('message', onMessage);
+      resolve(fallback);
+    }, timeoutMs);
+
+    const onMessage = (event: MessageEvent<WindowVideoLanguageMessage>): void => {
+      if (
+        event.source !== window ||
+        event.data?.type !== 'YTSP_VideoLanguageResponse'
+      ) {
+        return;
+      }
+      const payload = event.data.payload;
+      if (!payload || (videoId && payload.videoId && payload.videoId !== videoId)) {
+        return;
+      }
+
+      window.clearTimeout(timeoutId);
+      window.removeEventListener('message', onMessage);
+      resolve(payload);
+    };
+
+    window.addEventListener('message', onMessage);
+    window.dispatchEvent(new CustomEvent('YTSP_DetectVideoLanguage', {
+      detail: { videoId },
+    }));
+  });
+}
+
 export function acquireYouTubeSubtitles(
-  videoId: string
+  videoId: string,
+  options?: SubtitleAcquisitionOptions
 ): Promise<SubtitleAcquisitionResult> {
-  return defaultSubtitleAcquirer.acquire(videoId);
+  return defaultSubtitleAcquirer.acquire(videoId, options);
 }

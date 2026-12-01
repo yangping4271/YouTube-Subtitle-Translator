@@ -43,3 +43,31 @@ it.each(['config', 'tab'])('后台等待 %s 时收到取消，不再提交翻译
   expect(coordinator.cancel).toHaveBeenCalledOnce();
   expect(coordinator.start).not.toHaveBeenCalled();
 });
+
+it('自动模式下 tab.url 不可见（无 activeTab 权限）时仍正常向目标标签页推送字幕', async () => {
+  const sentToTab: Array<{ tabId: number; message: unknown }> = [];
+  let listener!: (request: unknown, sender: unknown, respond: (result: unknown) => void) => void;
+  vi.stubGlobal('chrome', {
+    runtime: {
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(callback: typeof listener) { listener = callback; } },
+    },
+    storage: { local: {
+      get: async () => ({}),
+      set: async () => {},
+      remove: async () => {},
+    } },
+    tabs: {
+      query: async () => [{ id: 101 }],
+      get: async (id: number) => ({ id }), // 模拟无 activeTab 权限，url 为 undefined
+      sendMessage: async (tabId: number, message: unknown) => {
+        sentToTab.push({ tabId, message });
+      },
+    },
+  });
+  await import('../../src/extension/background');
+  await new Promise((resolve) => listener({ action: 'toggleSubtitle', enabled: true }, { tab: { id: 101 } }, resolve));
+  expect(sentToTab).toEqual([
+    { tabId: 101, message: { action: 'toggleSubtitle', enabled: true } },
+  ]);
+});

@@ -3,10 +3,24 @@
  * 在 YouTube 页面上叠加字幕的核心逻辑
  */
 
-import { getDefaultEnglishSettings, getDefaultChineseSettings, getDefaultConfig } from './config';
+import {
+  getDefaultEnglishSettings,
+  getDefaultChineseSettings,
+  getDefaultConfig,
+  normalizeTranslationPreferences,
+} from './config';
+import { migrateApiConfig } from '../utils/api-config';
 import { getVideoInfo } from './transcript-core';
-import { acquireYouTubeSubtitles } from './youtube-subtitle-fetch';
-import type { SimpleSubtitleEntry, SubtitleStyleSettings, VideoSubtitleData } from '../types';
+import { acquireYouTubeSubtitles, detectYouTubeVideoLanguage } from './youtube-subtitle-fetch';
+import type {
+  ApiConfig,
+  SimpleSubtitleEntry,
+  SubtitleStyleSettings,
+  TranslationMode,
+  TranslationPreferences,
+  TranslationProgress,
+  VideoSubtitleData,
+} from '../types';
 import {
   isTranslationPublicationForVideo,
   TranslationRunGate,
@@ -15,6 +29,10 @@ import {
 
 // Keep a leading dot attached to a word or number, e.g. .NET or .5.
 const LEADING_SUBTITLE_PUNCTUATION = /^(?:[\s,!?;:…。，！？；：、]|\.{2,}|\.(?![\p{L}\p{N}]))+/u;
+const PLAYBACK_SYNC_INTERVAL_MS = 2000;
+const PLAYBACK_SYNC_JUMP_SECONDS = 5;
+const AUTO_DETECT_MAX_ATTEMPTS = 3;
+const AUTO_DETECT_RETRY_DELAY_MS = 500;
 
 // Chrome API 类型声明
 declare const chrome: {
@@ -49,6 +67,31 @@ interface ChromeMessage {
   videoId?: string;
   translationRunId?: string;
   translationRunEvent?: TranslationRunEvent;
+  translationMode?: TranslationMode;
+  preferences?: Partial<TranslationPreferences>;
+}
+
+interface OverlayTranslationStatus {
+  isTranslating?: boolean;
+  progress?: TranslationProgress | null;
+  cachedResult?: VideoSubtitleData | null;
+}
+
+function mergeSortedSubtitles(
+  existing: SimpleSubtitleEntry[],
+  incoming: SimpleSubtitleEntry[]
+): SimpleSubtitleEntry[] {
+  const merged = [...existing, ...incoming];
+  merged.sort((a, b) => a.startTime - b.startTime);
+  const seen = new Set<string>();
+  const deduplicated: SimpleSubtitleEntry[] = [];
+  for (const entry of merged) {
+    const key = `${entry.startTime}\u0000${entry.endTime}\u0000${entry.text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduplicated.push(entry);
+  }
+  return deduplicated;
 }
 
 export class YouTubeSubtitleOverlay {
@@ -63,6 +106,19 @@ export class YouTubeSubtitleOverlay {
   private readonly translationRunGate = new TranslationRunGate();
 
   private currentVideoId: string | null = null;
+  private onDemandActiveVideoId: string | null = null;
+  private lastPlaybackSyncAt = 0;
+  private lastSyncedPlaybackTime = -1;
+  private autoAttemptedVideoIds = new Set<string>();
+  private manuallyStoppedVideoIds = new Set<string>();
+  private autoStartGeneration = 0;
+  private lastAutoSkipReason:
+    | 'non-english'
+    | 'no-english-track'
+    | 'no-api'
+    | 'no-permission'
+    | 'paused'
+    | null = null;
 
   private englishSettings: SubtitleStyleSettings;
   private chineseSettings: SubtitleStyleSettings;
@@ -133,7 +189,7 @@ export class YouTubeSubtitleOverlay {
         action: 'getTranslationStatus',
         videoId,
       });
-      const status = statusResponse.status as { isTranslating?: boolean } | undefined;
+      const status = statusResponse.status as OverlayTranslationStatus | undefined;
       if (status?.isTranslating) {
         return;
       }
@@ -148,10 +204,15 @@ export class YouTubeSubtitleOverlay {
       // 获取完整的视频信息（包括说明和 AI 摘要）
       const videoInfo = getVideoInfo();
 
-      const result = await chrome.storage.local.get(['apiConfig']);
+      const result = await chrome.storage.local.get(['apiConfig', 'translationPreferences']);
       const apiConfig = result.apiConfig || {};
       const targetLanguage = (apiConfig as { targetLanguage?: string }).targetLanguage || 'zh';
+      const preferences = normalizeTranslationPreferences(
+        result.translationPreferences as Partial<TranslationPreferences> | undefined
+      );
 
+      this.manuallyStoppedVideoIds?.delete(videoId);
+      this.lastAutoSkipReason = null;
       const response = await chrome.runtime.sendMessage({
         action: 'startTranslation',
         subtitles,
@@ -159,6 +220,9 @@ export class YouTubeSubtitleOverlay {
         videoId,
         apiConfig,
         videoInfo,  // 传递完整的视频信息
+        mode: preferences.translationMode,
+        currentTime: this.currentVideo?.currentTime || 0,
+        forceRestart: true,
       });
       if (!response.success) {
         throw new Error(String(response.error || '启动翻译失败'));
@@ -182,6 +246,9 @@ export class YouTubeSubtitleOverlay {
         case 'loadBilingualSubtitles':
           if (!isTranslationPublicationForVideo(request.videoId, this.getVideoId())) break;
           if (!this.translationRunGate.accepts(request.translationRunId)) break;
+          if (request.translationMode === 'on-demand') {
+            this.onDemandActiveVideoId = null;
+          }
           this.loadBilingualSubtitles(
             request.englishSubtitles || [],
             request.chineseSubtitles || []
@@ -190,6 +257,9 @@ export class YouTubeSubtitleOverlay {
         case 'appendBilingualSubtitles':
           if (!isTranslationPublicationForVideo(request.videoId, this.getVideoId())) break;
           if (!this.translationRunGate.accepts(request.translationRunId)) break;
+          if (request.translationMode === 'on-demand') {
+            this.onDemandActiveVideoId = request.videoId || this.getVideoId();
+          }
           this.loadBilingualSubtitles(
             request.englishSubtitles || [],
             request.chineseSubtitles || [],
@@ -199,13 +269,59 @@ export class YouTubeSubtitleOverlay {
         case 'clearData':
           if (request.translationRunEvent) {
             if (this.translationRunGate.apply(request.translationRunEvent)) {
+              if (request.translationRunEvent.type === 'activate') {
+                const activeVideoId = this.getVideoId();
+                this.onDemandActiveVideoId = request.translationRunEvent.mode === 'on-demand'
+                  ? activeVideoId
+                  : null;
+                this.lastSyncedPlaybackTime = -1;
+                if (activeVideoId) {
+                  this.manuallyStoppedVideoIds?.delete(activeVideoId);
+                }
+                this.lastAutoSkipReason = null;
+                if (this.onDemandActiveVideoId && !this.currentVideo) {
+                  const video = document.querySelector('video');
+                  if (video) {
+                    this.currentVideo = video;
+                    this.setupVideoListeners();
+                    this.insertOverlayToPage();
+                  }
+                }
+              } else {
+                this.onDemandActiveVideoId = null;
+              }
               this.clearSubtitleData();
             }
           } else if (!request.translationRunId) {
+            this.onDemandActiveVideoId = null;
             this.translationRunGate.apply({ type: 'reset' });
             this.clearSubtitleData();
           }
           break;
+        case 'onDemandTranslationStopped': {
+          const stoppedVideoId = request.videoId || this.getVideoId();
+          if (!stoppedVideoId || stoppedVideoId === this.onDemandActiveVideoId) {
+            this.onDemandActiveVideoId = null;
+          }
+          if (stoppedVideoId) {
+            this.manuallyStoppedVideoIds?.add(stoppedVideoId);
+            this.lastAutoSkipReason = 'paused';
+          }
+          break;
+        }
+        case 'translationPreferencesUpdated': {
+          const updated = normalizeTranslationPreferences(request.preferences);
+          const videoId = this.getVideoId();
+          if (updated.triggerMode === 'auto' && videoId) {
+            this.manuallyStoppedVideoIds?.delete(videoId);
+            this.autoAttemptedVideoIds?.delete(videoId);
+            this.lastAutoSkipReason = null;
+            void this.maybeAutoStartTranslation(videoId, undefined, updated);
+          } else if (updated.triggerMode === 'manual') {
+            this.lastAutoSkipReason = null;
+          }
+          break;
+        }
         case 'updateSettings':
           if (request.language && request.settings) {
             this.updateLanguageSettings(request.language, request.settings);
@@ -216,12 +332,17 @@ export class YouTubeSubtitleOverlay {
           const subtitleLoaded =
             this.englishSubtitles.length > 0 || this.chineseSubtitles.length > 0;
           const videoInfo = getVideoInfo();
+          const autoSkipReason = videoId && this.manuallyStoppedVideoIds?.has(videoId)
+            ? 'paused'
+            : this.lastAutoSkipReason;
           sendResponse({
             videoId,
             subtitleLoaded,
             title: videoInfo.ytTitle,
             description: videoInfo.description,
             aiSummary: videoInfo.aiSummary,
+            currentTime: this.currentVideo?.currentTime || 0,
+            autoSkipReason,
           });
           break;
         }
@@ -415,6 +536,16 @@ export class YouTubeSubtitleOverlay {
     }
 
     if (videoIdChanged || videoElementChanged) {
+      if (videoIdChanged) {
+        this.onDemandActiveVideoId = null;
+        this.lastSyncedPlaybackTime = -1;
+        this.autoStartGeneration += 1;
+        this.lastAutoSkipReason = null;
+        if (newVideoId) {
+          this.autoAttemptedVideoIds?.delete(newVideoId);
+          this.manuallyStoppedVideoIds?.delete(newVideoId);
+        }
+      }
       this.currentVideoId = newVideoId;
       this.hideSubtitle();
       this.englishSubtitles = [];
@@ -435,16 +566,25 @@ export class YouTubeSubtitleOverlay {
 
     this.videoListeners?.abort();
     this.videoListeners = new AbortController();
-    const refresh = () => this.updateSubtitle();
+    const refresh = () => {
+      this.updateSubtitle();
+      this.reportPlaybackTime(false);
+    };
     const resume = () => {
       this.updateSubtitle();
       this.startSubtitleSyncLoop();
+      this.reportPlaybackTime(false);
+    };
+    const onSeeked = () => {
+      this.updateSubtitle();
+      this.startSubtitleSyncLoop();
+      this.reportPlaybackTime(true);
     };
     const listeners = {
       timeupdate: refresh,
-      seeking: refresh,
+      seeking: () => this.updateSubtitle(),
       play: resume,
-      seeked: resume,
+      seeked: onSeeked,
       ratechange: resume,
       pause: () => {
         this.stopSubtitleSyncLoop();
@@ -846,10 +986,8 @@ export class YouTubeSubtitleOverlay {
     append = false
   ): void {
     if (append) {
-      this.englishSubtitles.push(...englishSubtitles);
-      this.chineseSubtitles.push(...chineseSubtitles);
-      this.englishSubtitles.sort((a, b) => a.startTime - b.startTime);
-      this.chineseSubtitles.sort((a, b) => a.startTime - b.startTime);
+      this.englishSubtitles = mergeSortedSubtitles(this.englishSubtitles, englishSubtitles);
+      this.chineseSubtitles = mergeSortedSubtitles(this.chineseSubtitles, chineseSubtitles);
     } else {
       this.englishSubtitles = englishSubtitles;
       this.chineseSubtitles = chineseSubtitles;
@@ -861,6 +999,8 @@ export class YouTubeSubtitleOverlay {
       this.currentVideo ||= document.querySelector('video');
       if (!this.overlayElement) {
         this.createOverlayElement();
+      }
+      if (this.overlayElement && this.overlayElement.isConnected === false) {
         this.insertOverlayToPage();
       }
       void chrome.runtime.sendMessage({ action: 'setSubtitleEnabled', enabled: true });
@@ -891,6 +1031,173 @@ export class YouTubeSubtitleOverlay {
     this.applyLanguageStyles(language);
   }
 
+  private reportPlaybackTime(urgent: boolean): void {
+    const video = this.currentVideo;
+    if (!video || !chrome.runtime?.id) return;
+    const videoId = typeof this.getVideoId === 'function' ? this.getVideoId() : null;
+    if (!videoId || this.onDemandActiveVideoId !== videoId) return;
+
+    const currentTime = video.currentTime;
+    if (!Number.isFinite(currentTime)) return;
+
+    const now = Date.now();
+    const lastSyncAt = this.lastPlaybackSyncAt || 0;
+    const lastTime = this.lastSyncedPlaybackTime ?? -1;
+    if (
+      !urgent &&
+      now - lastSyncAt < PLAYBACK_SYNC_INTERVAL_MS &&
+      Math.abs(currentTime - lastTime) < PLAYBACK_SYNC_JUMP_SECONDS
+    ) {
+      return;
+    }
+
+    this.lastPlaybackSyncAt = now;
+    this.lastSyncedPlaybackTime = currentTime;
+    void chrome.runtime.sendMessage({
+      action: 'syncPlaybackTime',
+      videoId,
+      currentTime,
+    }).catch(() => {});
+  }
+
+  private async maybeAutoStartTranslation(
+    videoId: string,
+    existingStatus?: OverlayTranslationStatus,
+    storedPreferences?: Partial<TranslationPreferences>
+  ): Promise<void> {
+    if (!videoId || !chrome.runtime?.id) return;
+    if (this.manuallyStoppedVideoIds?.has(videoId)) return;
+    if (this.autoAttemptedVideoIds?.has(videoId)) return;
+
+    try {
+      const preferences = storedPreferences !== undefined
+        ? normalizeTranslationPreferences(storedPreferences)
+        : normalizeTranslationPreferences(
+          (await chrome.storage.local.get(['translationPreferences']))
+            .translationPreferences as Partial<TranslationPreferences> | undefined
+        );
+      if (preferences.triggerMode !== 'auto') return;
+
+      const status = existingStatus ?? (
+        await chrome.runtime.sendMessage({ action: 'getTranslationStatus', videoId })
+      )?.status as OverlayTranslationStatus | undefined;
+
+      if (status?.isTranslating || status?.progress?.activeSession) {
+        return;
+      }
+
+      const cached = status?.cachedResult;
+      const hasCachedEntries = Boolean(
+        (cached?.englishSubtitles?.length || 0) > 0 ||
+        (cached?.chineseSubtitles?.length || 0) > 0 ||
+        (cached?.subtitleData?.length || 0) > 0
+      );
+      const hasCompleteCache = hasCachedEntries && (
+        cached?.isComplete === true || cached?.mode !== 'on-demand'
+      );
+      if (hasCompleteCache) {
+        return;
+      }
+
+      this.autoAttemptedVideoIds?.add(videoId);
+      const generation = ++this.autoStartGeneration;
+
+      const { apiConfig: rawApiConfig } = await chrome.storage.local.get(['apiConfig']);
+      const migration = migrateApiConfig((rawApiConfig as Partial<ApiConfig>) || {});
+      if (
+        migration.requiresProviderSelection ||
+        !migration.config.openaiBaseUrl ||
+        !migration.config.llmModel
+      ) {
+        this.lastAutoSkipReason = 'no-api';
+        return;
+      }
+
+      const permissionResponse = await chrome.runtime.sendMessage({
+        action: 'checkApiHostPermission',
+        apiConfig: migration.config,
+      });
+      if (!permissionResponse?.granted) {
+        this.lastAutoSkipReason = 'no-permission';
+        return;
+      }
+      if (generation !== this.autoStartGeneration || this.getVideoId() !== videoId) {
+        return;
+      }
+
+      // 等待 SPA 切换后播放器元数据就绪（仅读页面 playerResponse，零副作用）。
+      let detection = await detectYouTubeVideoLanguage(videoId);
+      for (
+        let attempt = 1;
+        attempt < AUTO_DETECT_MAX_ATTEMPTS && detection.status === 'unavailable';
+        attempt++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, AUTO_DETECT_RETRY_DELAY_MS));
+        if (generation !== this.autoStartGeneration || this.getVideoId() !== videoId) {
+          return;
+        }
+        detection = await detectYouTubeVideoLanguage(videoId);
+      }
+
+      if (detection.status !== 'ready') {
+        return;
+      }
+      if (!detection.hasEnglishTrack) {
+        this.lastAutoSkipReason = 'no-english-track';
+        return;
+      }
+      if (!detection.isOriginalEnglish) {
+        this.lastAutoSkipReason = 'non-english';
+        return;
+      }
+      this.lastAutoSkipReason = null;
+      if (generation !== this.autoStartGeneration || this.getVideoId() !== videoId) {
+        return;
+      }
+
+      // 自动模式仅走静默接口，失败则静默放弃，绝不自动展开右侧转写面板打扰观看。
+      const acquired = await acquireYouTubeSubtitles(videoId, { allowPanelFallback: false });
+      if (!acquired.subtitles.length) {
+        return;
+      }
+      if (
+        generation !== this.autoStartGeneration ||
+        this.getVideoId() !== videoId ||
+        this.manuallyStoppedVideoIds?.has(videoId)
+      ) {
+        return;
+      }
+
+      const video = this.currentVideo || document.querySelector('video');
+      if (video && video !== this.currentVideo) {
+        this.currentVideo = video;
+        this.setupVideoListeners();
+        this.insertOverlayToPage();
+      }
+      const videoInfo = getVideoInfo();
+      const currentTime = video?.currentTime || 0;
+
+      if (preferences.translationMode === 'on-demand') {
+        this.onDemandActiveVideoId = videoId;
+        this.lastSyncedPlaybackTime = currentTime;
+        this.lastPlaybackSyncAt = Date.now();
+      }
+
+      await chrome.runtime.sendMessage({
+        action: 'startTranslation',
+        subtitles: acquired.subtitles,
+        targetLanguage: migration.config.targetLanguage || 'zh',
+        videoId,
+        apiConfig: migration.config,
+        videoInfo,
+        mode: preferences.translationMode,
+        currentTime,
+      });
+    } catch {
+      // 自动模式失败时保持静默，不弹出遮挡观看的错误框。
+    }
+  }
+
   private async loadSubtitleData(): Promise<void> {
     try {
       const currentVideoId = this.getVideoId();
@@ -899,6 +1206,7 @@ export class YouTubeSubtitleOverlay {
         'subtitleEnabled',
         'englishSettings',
         'chineseSettings',
+        'translationPreferences',
       ]);
 
       const statusResponse = currentVideoId
@@ -907,7 +1215,7 @@ export class YouTubeSubtitleOverlay {
           videoId: currentVideoId,
         })
         : null;
-      const status = statusResponse?.status as { cachedResult?: VideoSubtitleData | null } | undefined;
+      const status = statusResponse?.status as OverlayTranslationStatus | undefined;
       const videoSubtitles = status?.cachedResult;
 
       if (currentVideoId !== this.getVideoId()) {
@@ -968,6 +1276,21 @@ export class YouTubeSubtitleOverlay {
           this.setupVideoListeners();
           this.updateSubtitle();
         }
+      }
+
+      if (
+        currentVideoId &&
+        status?.progress?.activeSession &&
+        status?.progress?.mode === 'on-demand'
+      ) {
+        this.onDemandActiveVideoId = currentVideoId;
+        this.reportPlaybackTime(true);
+      } else if (currentVideoId) {
+        void this.maybeAutoStartTranslation(
+          currentVideoId,
+          status,
+          result.translationPreferences as Partial<TranslationPreferences> | undefined
+        );
       }
     } catch {}
   }

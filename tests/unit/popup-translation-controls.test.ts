@@ -215,3 +215,134 @@ it('打开 popup 不恢复上次失败或完成状态', async () => {
   expect(controller.showTranslationCompleted).not.toHaveBeenCalled();
   expect(status.textContent).toBe('已加载字幕');
 });
+
+it('按需模式展示分段进度与按需跟随态，并按所选翻译方式启动任务', async () => {
+  const status = { textContent: '', className: '', title: '' };
+  const button = { style: {}, classList: { add() {}, remove() {} }, innerHTML: '' };
+  const progressText = { textContent: '' };
+  const progressFill = { style: {} as Record<string, string> };
+  const sentMessages: Array<Record<string, unknown>> = [];
+
+  const Popup = loadPopup(
+    {
+      autoLoadStatus: status,
+      translateBtn: button,
+      progressRow: { style: {} },
+      progressFill,
+      progressText,
+    },
+    {
+      chrome: {
+        runtime: {
+          sendMessage: async (message: Record<string, unknown>) => {
+            sentMessages.push(message);
+            return { success: true, preferences: message.preferences };
+          },
+        },
+        storage: { local: { set: async () => {} }, onChanged: { addListener() {}, removeListener() {} } },
+        tabs: {
+          query: async () => [{ id: 1 }],
+          sendMessage: (_id: number, _message: unknown, callback: (value: unknown) => void) =>
+            callback({ title: 'video', currentTime: 900 }),
+        },
+      },
+    }
+  );
+
+  const controller = Object.assign(Object.create(Popup.prototype), {
+    apiConfig: { openaiBaseUrl: 'https://example.com', targetLanguage: 'zh' },
+    translationPreferences: { triggerMode: 'auto', translationMode: 'on-demand' },
+    collectActiveProviderFromUI() {}, getActiveApiProvider() {},
+    requestApiHostPermission: async () => {}, getCurrentVideoId: async () => 'vid-1',
+    fetchYouTubeSubtitles: async () => [{ text: 'hello', startTime: 900, endTime: 905 }],
+    updateTranslateButton: vi.fn(), startProgressListener: vi.fn(),
+  });
+
+  controller.showTranslationProgress({
+    mode: 'on-demand',
+    isTranslating: false,
+    activeSession: true,
+    current: 3,
+    total: 12,
+  });
+  expect(status.textContent).toBe('按需跟随中');
+  expect(progressText.textContent).toBe('3/12');
+  expect(button.innerHTML).toContain('停止按需翻译');
+
+  controller.isTranslating = false;
+  await controller.startTranslation();
+  expect(sentMessages.at(-1)).toMatchObject({
+    action: 'startTranslation',
+    mode: 'on-demand',
+    currentTime: 900,
+    forceRestart: true,
+  });
+
+  await controller.updateTranslationPreference('translationMode', 'full');
+  expect(sentMessages.at(-1)).toMatchObject({
+    action: 'updateTranslationPreferences',
+    preferences: { triggerMode: 'auto', translationMode: 'full' },
+  });
+});
+
+it('自动模式隐藏手动大按钮，只显示当前视频次要操作；关闭开关才切到手动模式', async () => {
+  const autoToggle = { checked: true };
+  const autoActions = { style: { display: '' } };
+  const manualActions = { style: { display: '' } };
+  const pauseBtn = { textContent: '', disabled: false };
+  const status = { textContent: '', className: '', title: '' };
+  const sentMessages: Array<Record<string, unknown>> = [];
+
+  const Popup = loadPopup(
+    {
+      autoTranslateToggle: autoToggle,
+      autoModeActions: autoActions,
+      manualModeActions: manualActions,
+      autoPauseResumeBtn: pauseBtn,
+      autoLoadStatus: status,
+      progressRow: { style: {} },
+    },
+    {
+      chrome: {
+        runtime: {
+          sendMessage: async (message: Record<string, unknown>) => {
+            sentMessages.push(message);
+            return { success: true, preferences: message.preferences };
+          },
+        },
+        storage: { local: { set: async () => {} }, onChanged: { addListener() {}, removeListener() {} } },
+        tabs: { query: async () => [{ id: 1 }], sendMessage: (_id: number, _msg: unknown, cb: (v: unknown) => void) => cb(null) },
+      },
+    }
+  );
+
+  const controller = Object.assign(Object.create(Popup.prototype), {
+    translationPreferences: { triggerMode: 'auto', translationMode: 'on-demand' },
+    isTranslating: true,
+    updateTranslateButton: vi.fn(),
+    getCurrentVideoInfo: vi.fn(),
+    startProgressListener: vi.fn(),
+  });
+
+  controller.renderTranslationPreferencesUI();
+  expect(autoToggle.checked).toBe(true);
+  expect(autoActions.style.display).toBe('flex');
+  expect(manualActions.style.display).toBe('none');
+  expect(pauseBtn.textContent).toBe('暂停本视频');
+
+  // 暂停本视频不关全局自动开关，按钮切为“恢复本视频”
+  await controller.forceResetTranslation();
+  expect(controller.translationPreferences.triggerMode).toBe('auto');
+  expect(status.textContent).toBe('已暂停本视频');
+  expect(pauseBtn.textContent).toBe('恢复本视频');
+
+  // 关闭全局自动开关 -> 切为手动模式，露出主按钮区
+  await controller.updateTranslationPreference('triggerMode', 'manual');
+  expect(autoToggle.checked).toBe(false);
+  expect(autoActions.style.display).toBe('none');
+  expect(manualActions.style.display).toBe('flex');
+  expect(sentMessages.at(-1)).toMatchObject({
+    action: 'updateTranslationPreferences',
+    preferences: { triggerMode: 'manual', translationMode: 'on-demand' },
+  });
+});

@@ -4,17 +4,22 @@
  */
 
 import {
+  DEFAULT_TRANSLATION_PREFERENCES,
   getDefaultEnglishSettings,
   getDefaultChineseSettings,
+  normalizeTranslationPreferences,
 } from './config';
 import {
   assertApiConfigUsesRemoteEndpoints,
+  isDefaultApiProviderId,
   migrateApiConfig,
 } from '../utils/api-config';
+import { getApiHostPermissionPattern } from './config-bridge';
 import { formatSubtitleFetchLog } from './subtitle-fetch-log';
 import {
   BrowserTranslationCoordinator,
   translationSessionAdapter,
+  type BrowserOnDemandSessionRecord,
   type BrowserTranslationJob,
   type ExtensionBilingualSubtitles,
 } from './translator';
@@ -24,6 +29,8 @@ import type {
   SimpleSubtitleEntry,
   SubtitleStyleSettings,
   VideoSubtitleData,
+  TranslationMode,
+  TranslationPreferences,
   TranslationProgress,
   ApiConfig,
   TranslationVideoInfo,
@@ -67,6 +74,9 @@ declare const chrome: {
       clear: () => Promise<void>;
     };
   };
+  permissions?: {
+    contains: (permissions: { origins: string[] }) => Promise<boolean>;
+  };
 };
 
 declare namespace chrome.runtime {
@@ -99,9 +109,15 @@ interface ChromeMessage {
   chineseSubtitles?: SimpleSubtitleEntry[];
   subtitleData?: SimpleSubtitleEntry[];
   source?: string;
+  mode?: TranslationMode;
+  currentTime?: number;
+  forceRestart?: boolean;
+  preferences?: Partial<TranslationPreferences>;
 }
 
 const TRANSLATION_JOB_STORAGE_KEY = 'translationJob';
+const ON_DEMAND_SESSION_STORAGE_KEY = 'onDemandTranslationSession';
+const TRANSLATION_PREFERENCES_STORAGE_KEY = 'translationPreferences';
 const TRANSLATION_RESUME_ALARM = 'translation-session-resume';
 const TRANSLATION_RESUME_PERIOD_MINUTES = 0.5;
 const TRANSLATION_RESUME_AFTER_MS = 45_000;
@@ -166,6 +182,24 @@ class SubtitleExtensionBackground {
         clearVideoResult: async (videoId) => {
           await chrome.storage.local.remove(this.videoSubtitleKey(videoId));
         },
+        getOnDemandSession: async () => {
+          const result = await chrome.storage.local.get([ON_DEMAND_SESSION_STORAGE_KEY]);
+          return (result[ON_DEMAND_SESSION_STORAGE_KEY] as BrowserOnDemandSessionRecord) || null;
+        },
+        saveOnDemandSession: async (session) => {
+          await chrome.storage.local.set({ [ON_DEMAND_SESSION_STORAGE_KEY]: session });
+        },
+        clearOnDemandSession: async (sessionId) => {
+          if (!sessionId) {
+            await chrome.storage.local.remove(ON_DEMAND_SESSION_STORAGE_KEY);
+            return;
+          }
+          const result = await chrome.storage.local.get([ON_DEMAND_SESSION_STORAGE_KEY]);
+          const current = result[ON_DEMAND_SESSION_STORAGE_KEY] as BrowserOnDemandSessionRecord | undefined;
+          if (!current || current.id === sessionId) {
+            await chrome.storage.local.remove(ON_DEMAND_SESSION_STORAGE_KEY);
+          }
+        },
       },
       {
         clear: async (tabId, event) => {
@@ -178,6 +212,11 @@ class SubtitleExtensionBackground {
         },
         publishFinal: async (tabId, result, context) => {
           await this.publishTranslationResult('loadBilingualSubtitles', tabId, result, context);
+        },
+        notifyOnDemandStopped: async (tabId, videoId) => {
+          await this.notifyContentScript('onDemandTranslationStopped', {
+            ...(videoId ? { videoId } : {}),
+          }, tabId);
         },
       }
     );
@@ -199,6 +238,7 @@ class SubtitleExtensionBackground {
       chineseSubtitles: result.chinese,
       translationRunId: publication.runId,
       videoId: publication.videoId,
+      ...(publication.mode ? { translationMode: publication.mode } : {}),
     }, tabId, publication.signal);
   }
 
@@ -241,6 +281,7 @@ class SubtitleExtensionBackground {
         subtitleEnabled: false,
         englishSettings: getDefaultEnglishSettings(),
         chineseSettings: getDefaultChineseSettings(),
+        [TRANSLATION_PREFERENCES_STORAGE_KEY]: DEFAULT_TRANSLATION_PREFERENCES,
       });
     });
   }
@@ -350,6 +391,39 @@ class SubtitleExtensionBackground {
           sendResponse({ success: true });
           break;
 
+        case 'getTranslationPreferences': {
+          const preferences = await this.getTranslationPreferences();
+          sendResponse({ success: true, preferences });
+          break;
+        }
+
+        case 'updateTranslationPreferences': {
+          const preferences = await this.updateTranslationPreferences(
+            request.preferences || {},
+            sourceTabId
+          );
+          sendResponse({ success: true, preferences });
+          break;
+        }
+
+        case 'syncPlaybackTime': {
+          const synced = request.videoId && typeof request.currentTime === 'number'
+            ? await this.translationCoordinator.syncPlaybackTime({
+              videoId: request.videoId,
+              tabId: sourceTabId,
+              currentTime: request.currentTime,
+            })
+            : false;
+          sendResponse({ success: true, synced });
+          break;
+        }
+
+        case 'checkApiHostPermission': {
+          const granted = await this.hasApiHostPermission(request.apiConfig);
+          sendResponse({ success: true, granted });
+          break;
+        }
+
         default:
           sendResponse({ success: false, error: '未知操作' });
       }
@@ -451,7 +525,9 @@ class SubtitleExtensionBackground {
       if (targetTabId) {
         if (signal?.aborted) return;
         const tab = await chrome.tabs.get(targetTabId).catch(() => null);
-        if (tab && this.isYouTubePage(tab.url)) {
+        // 自动模式下未点击扩展图标时没有 activeTab 权限，tab.url 可能为 undefined；
+        // 仅在明确拿到非 YouTube URL 时跳过，否则直接发消息（content script 仅注入在 YouTube 页面）。
+        if (tab && (!tab.url || this.isYouTubePage(tab.url))) {
           if (signal?.aborted) return;
           await chrome.tabs.sendMessage(targetTabId, {
             action,
@@ -504,6 +580,9 @@ class SubtitleExtensionBackground {
       tabId: targetTabId,
       apiConfig: normalizedApiConfig,
       videoInfo: request.videoInfo,
+      mode: request.mode,
+      currentTime: request.currentTime,
+      forceRestart: request.forceRestart,
     };
     let responseSent = false;
     const sendStartedResponse = (): void => {
@@ -576,6 +655,63 @@ class SubtitleExtensionBackground {
       }
     } catch (error) {
       console.error('恢复后台 Translation session 失败:', error);
+    }
+  }
+
+  async getTranslationPreferences(): Promise<TranslationPreferences> {
+    const result = await chrome.storage.local.get([TRANSLATION_PREFERENCES_STORAGE_KEY]);
+    return normalizeTranslationPreferences(
+      result[TRANSLATION_PREFERENCES_STORAGE_KEY] as Partial<TranslationPreferences> | undefined
+    );
+  }
+
+  async updateTranslationPreferences(
+    patch: Partial<TranslationPreferences>,
+    tabId?: number
+  ): Promise<TranslationPreferences> {
+    const current = await this.getTranslationPreferences();
+    const updated = normalizeTranslationPreferences({ ...current, ...patch });
+    await chrome.storage.local.set({ [TRANSLATION_PREFERENCES_STORAGE_KEY]: updated });
+    if (current.triggerMode === 'auto' && updated.triggerMode === 'manual') {
+      const status = await this.translationCoordinator.status();
+      if (status.progress?.mode === 'on-demand' && (status.progress.activeSession || status.progress.isTranslating)) {
+        await this.translationCoordinator.cancel({
+          videoId: status.progress.videoId,
+          tabId,
+        });
+      }
+    }
+    await this.notifyContentScript(
+      'translationPreferencesUpdated',
+      { preferences: updated },
+      tabId
+    );
+    return updated;
+  }
+
+  async hasApiHostPermission(apiConfigInput?: Partial<ApiConfig>): Promise<boolean> {
+    try {
+      const stored = apiConfigInput
+        ? apiConfigInput
+        : ((await chrome.storage.local.get(['apiConfig'])).apiConfig as Partial<ApiConfig> | undefined);
+      const migration = migrateApiConfig(stored || {});
+      if (migration.requiresProviderSelection) {
+        return false;
+      }
+      const config = migration.config;
+      if (!config.openaiBaseUrl || !config.llmModel) {
+        return false;
+      }
+      if (config.activeProviderId && isDefaultApiProviderId(config.activeProviderId)) {
+        return true;
+      }
+      if (!chrome.permissions?.contains) {
+        return false;
+      }
+      const originPattern = getApiHostPermissionPattern(config.openaiBaseUrl);
+      return await chrome.permissions.contains({ origins: [originPattern] });
+    } catch {
+      return false;
     }
   }
 

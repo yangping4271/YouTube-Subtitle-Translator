@@ -50,8 +50,16 @@ export interface SubtitleAcquisitionDependencies {
   ) => Promise<void> | void;
 }
 
+export interface SubtitleAcquisitionOptions {
+  /** 是否允许在静默转写接口失败后回退展开页面转写面板。默认 true。 */
+  allowPanelFallback?: boolean;
+}
+
 export interface YouTubeSubtitleAcquirer {
-  acquire(videoId: string): Promise<SubtitleAcquisitionResult>;
+  acquire(
+    videoId: string,
+    options?: SubtitleAcquisitionOptions
+  ): Promise<SubtitleAcquisitionResult>;
 }
 
 /**
@@ -147,7 +155,11 @@ export function createYouTubeSubtitleAcquirer(
   });
 
   return {
-    async acquire(videoId: string): Promise<SubtitleAcquisitionResult> {
+    async acquire(
+      videoId: string,
+      options: SubtitleAcquisitionOptions = {}
+    ): Promise<SubtitleAcquisitionResult> {
+      const allowPanelFallback = options.allowPanelFallback !== false;
       let transcriptApiError: string;
 
       try {
@@ -179,6 +191,15 @@ export function createYouTubeSubtitleAcquirer(
             ENGLISH_SUBTITLE_REQUIRED_MESSAGE,
             diagnostics
           );
+        }
+        if (!allowPanelFallback) {
+          const diagnostics = { transcriptApiError };
+          reportBestEffort(videoId, {
+            source: 'unavailable',
+            subtitleCount: 0,
+            diagnostics,
+          });
+          throw new SubtitleAcquisitionError(transcriptApiError, diagnostics);
         }
       }
 
