@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
   buildTranslatorConfig: vi.fn(),
   sessionCtor: vi.fn(),
-  sessionTranslate: vi.fn(),
+  ensurePlaybackTime: vi.fn(),
+  getAggregatedResult: vi.fn(),
   clientCtor: vi.fn(),
 }));
 
@@ -19,7 +20,7 @@ vi.mock('../../src/extension/config.js', () => ({
 }));
 
 vi.mock('../../src/core/translation-session.js', () => ({
-  TranslationSession: mocks.sessionCtor,
+  OnDemandTranslationSession: mocks.sessionCtor,
 }));
 
 vi.mock('../../src/services/openai-client.js', () => ({
@@ -58,17 +59,26 @@ const coreResult: BilingualSubtitles = {
 describe('TranslationSessionAdapter interface', () => {
   beforeEach(() => {
     Object.values(mocks).forEach((mock) => mock.mockReset());
-    mocks.sessionCtor.mockImplementation(function MockTranslationSession() {
-      return { translate: mocks.sessionTranslate };
+    mocks.getAggregatedResult.mockReturnValue(coreResult);
+    mocks.ensurePlaybackTime.mockResolvedValue(undefined);
+    mocks.sessionCtor.mockImplementation(function MockOnDemandSession() {
+      return {
+        totalBatches: 1,
+        hasInFlight: false,
+        isComplete: () => true,
+        getCompletedBatchIndices: () => [0],
+        getInFlightBatchIndices: () => [],
+        getAggregatedResult: mocks.getAggregatedResult,
+        ensurePlaybackTime: mocks.ensurePlaybackTime,
+        dispose: vi.fn(),
+      };
     });
     mocks.clientCtor.mockImplementation(function MockChatCompletionAdapter() {
       return {};
     });
-    mocks.sessionTranslate.mockResolvedValue(coreResult);
     mocks.buildTranslatorConfig.mockImplementation((apiConfig) =>
       createConfig(apiConfig?.llmModel || 'default-model')
     );
-
   });
 
   it('每个 session 都加载最新配置并创建新的生产 adapter', async () => {
@@ -80,8 +90,8 @@ describe('TranslationSessionAdapter interface', () => {
       subtitles: [{ startTime: 0, endTime: 1, text: 'hello world' }],
     };
 
-    await adapter.translate(request);
-    await adapter.translate(request);
+    await adapter.createOnDemandSession(request);
+    await adapter.createOnDemandSession(request);
 
     expect(mocks.loadConfig).toHaveBeenCalledTimes(2);
     expect(mocks.clientCtor).toHaveBeenNthCalledWith(
@@ -98,7 +108,7 @@ describe('TranslationSessionAdapter interface', () => {
   it('请求对象中的配置优先于 storage 配置', async () => {
     const adapter = new TranslationSessionAdapter();
 
-    await adapter.translate({
+    await adapter.createOnDemandSession({
       subtitles: [{ startTime: 0, endTime: 1, text: 'hello world' }],
       apiConfig: { llmModel: 'request-model', openaiApiKey: 'test-key' },
     });
@@ -109,41 +119,43 @@ describe('TranslationSessionAdapter interface', () => {
     expect(mocks.loadConfig).not.toHaveBeenCalled();
     expect(mocks.sessionCtor).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'request-model' }),
+      expect.anything(),
       expect.anything()
     );
   });
 
-  it('通过同一个 interface 转换时间单位并返回完整结果', async () => {
+  it('通过同一个 interface 转换时间单位并桥接 partial 与 aggregated 结果', async () => {
     mocks.loadConfig.mockResolvedValue(createConfig('model'));
     const adapter = new TranslationSessionAdapter();
     const partials: ExtensionBilingualSubtitles[] = [];
-    mocks.sessionTranslate.mockImplementation(async (_request, observer) => {
-      await observer.onPartialResult(coreResult);
-      return coreResult;
+    mocks.ensurePlaybackTime.mockImplementation(async (_ms, observer) => {
+      await observer.onPartialResult?.(coreResult);
     });
 
-    const result = await adapter.translate(
-      {
-        subtitles: [{ startTime: 1, endTime: 2, text: 'hello' }],
-        context: { videoTitle: 'video title' },
-      },
-      {
-        onPartialResult: (partial) => {
-          partials.push(partial);
-        },
-      }
-    );
+    const session = await adapter.createOnDemandSession({
+      subtitles: [{ startTime: 1, endTime: 2, text: 'hello' }],
+      context: { videoTitle: 'video title' },
+    });
 
-    expect(mocks.sessionTranslate).toHaveBeenCalledWith(
+    expect(mocks.sessionCtor).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
       expect.objectContaining({
         subtitles: [
           { index: 1, startTime: 1_000, endTime: 2_000, text: 'hello' },
         ],
         context: { videoTitle: 'video title' },
-      }),
-      expect.anything()
+      })
     );
-    expect(result.english[0]).toMatchObject({ startTime: 1, endTime: 2 });
+
+    await session.ensurePlaybackTime(15, {
+      onPartialResult: (partial) => {
+        partials.push(partial);
+      },
+    });
+
+    expect(mocks.ensurePlaybackTime).toHaveBeenCalledWith(15_000, expect.anything());
+    expect(session.getAggregatedResult().english[0]).toMatchObject({ startTime: 1, endTime: 2 });
     expect(partials[0].chinese[0]).toMatchObject({ startTime: 1, endTime: 2 });
   });
 });

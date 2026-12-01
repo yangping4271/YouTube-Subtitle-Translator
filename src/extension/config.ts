@@ -41,7 +41,6 @@ declare const chrome: {
 /** 默认翻译偏好：默认自动检测英文视频并按需翻译 */
 export const DEFAULT_TRANSLATION_PREFERENCES: TranslationPreferences = {
   triggerMode: 'auto',
-  translationMode: 'on-demand',
 };
 
 /** 规范化翻译偏好设置 */
@@ -50,7 +49,6 @@ export function normalizeTranslationPreferences(
 ): TranslationPreferences {
   return {
     triggerMode: preferences?.triggerMode === 'manual' ? 'manual' : 'auto',
-    translationMode: preferences?.translationMode === 'full' ? 'full' : 'on-demand',
   };
 }
 

@@ -39,26 +39,27 @@
             <div class="tab-content active" id="filesTab">
                 <!-- 翻译控制区域 -->
                 <div class="translate-control-section">
-                    <!-- 当前视频状态 -->
+                    <!-- 当前视频与分段缓存 -->
                     <div class="video-info-card">
-                        <div class="info-row">
-                            <span class="info-label" id="currentVideoId">当前视频</span>
+                        <div class="video-head">
+                            <span class="video-title" id="currentVideoId">未检测到视频</span>
                             <span class="info-value load-status" id="autoLoadStatus" role="status" aria-live="polite">等待开始</span>
                         </div>
-                        <div class="progress-row" id="progressRow" style="display: none;">
-                            <div class="progress-bar">
-                                <div class="progress-fill" id="progressFill" style="width: 0%;"></div>
+                        <div class="timeline-section" id="progressRow">
+                            <div class="timeline-segments" id="timelineSegments" aria-label="字幕分段翻译覆盖进度"></div>
+                            <div class="timeline-meta">
+                                <span class="timeline-hint" id="timelineHint">未开始翻译</span>
+                                <span class="progress-text" id="progressText">已译 0 段</span>
                             </div>
-                            <span class="progress-text" id="progressText">0%</span>
                         </div>
                     </div>
 
-                    <!-- 全局翻译设置 -->
+                    <!-- 全局按需翻译设置 -->
                     <div class="translation-options-card">
                         <div class="option-row option-row-switch">
                             <div class="option-label-group">
                                 <span class="option-label">自动翻译英文视频</span>
-                                <span class="option-sublabel" id="autoTranslateDesc">打开新英文视频自动启动</span>
+                                <span class="option-sublabel" id="autoTranslateDesc">打开新英文视频自动随看随翻</span>
                             </div>
                             <label class="toggle-switch">
                                 <input type="checkbox" id="autoTranslateToggle" role="switch" aria-label="自动翻译英文视频" checked>
@@ -67,16 +68,9 @@
                         </div>
                         <div class="option-row">
                             <div class="option-label-group">
-                                <span class="option-label">翻译方式</span>
-                                <span class="option-sublabel" id="translationModeDesc">跟随播放进度，随看随翻</span>
+                                <span class="option-label">目标语言</span>
+                                <span class="option-sublabel">双语译文显示语言</span>
                             </div>
-                            <div class="segmented-control" id="translationModeGroup" role="radiogroup" aria-label="翻译方式">
-                                <button type="button" class="segment-btn active" data-value="on-demand" id="translationModeOnDemand" aria-checked="true">按需</button>
-                                <button type="button" class="segment-btn" data-value="full" id="translationModeFull" aria-checked="false">完整</button>
-                            </div>
-                        </div>
-                        <div class="option-row">
-                            <span class="option-label">目标语言</span>
                             <select id="targetLanguage" class="setting-select option-select">
                                 <!-- 动态填充 -->
                             </select>
@@ -89,7 +83,6 @@
                             <button type="button" class="subtle-action-btn" id="autoPauseResumeBtn">暂停本视频</button>
                             <button type="button" class="subtle-action-btn" id="autoRetranslateBtn">重新翻译</button>
                         </div>
-                        <div class="action-footnote">仅影响当前视频，切到新视频仍会自动翻译</div>
                     </div>
 
                     <!-- 手动模式：主翻译按钮 -->
@@ -99,7 +92,6 @@
                                 <span class="btn-text">开始翻译</span>
                             </button>
                         </div>
-                        <div class="action-footnote">按所选方式（按需 / 完整）翻译当前视频</div>
                     </div>
                 </div>
             </div>

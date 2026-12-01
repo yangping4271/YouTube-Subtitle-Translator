@@ -20,7 +20,6 @@ import {
   BrowserTranslationCoordinator,
   translationSessionAdapter,
   type BrowserOnDemandSessionRecord,
-  type BrowserTranslationJob,
   type ExtensionBilingualSubtitles,
 } from './translator';
 import type { CancellationSignal } from '../utils/cancellation';
@@ -29,7 +28,6 @@ import type {
   SimpleSubtitleEntry,
   SubtitleStyleSettings,
   VideoSubtitleData,
-  TranslationMode,
   TranslationPreferences,
   TranslationProgress,
   ApiConfig,
@@ -109,18 +107,13 @@ interface ChromeMessage {
   chineseSubtitles?: SimpleSubtitleEntry[];
   subtitleData?: SimpleSubtitleEntry[];
   source?: string;
-  mode?: TranslationMode;
   currentTime?: number;
   forceRestart?: boolean;
   preferences?: Partial<TranslationPreferences>;
 }
 
-const TRANSLATION_JOB_STORAGE_KEY = 'translationJob';
 const ON_DEMAND_SESSION_STORAGE_KEY = 'onDemandTranslationSession';
 const TRANSLATION_PREFERENCES_STORAGE_KEY = 'translationPreferences';
-const TRANSLATION_RESUME_ALARM = 'translation-session-resume';
-const TRANSLATION_RESUME_PERIOD_MINUTES = 0.5;
-const TRANSLATION_RESUME_AFTER_MS = 45_000;
 
 class SubtitleExtensionBackground {
   private startGeneration = 0;
@@ -139,29 +132,6 @@ class SubtitleExtensionBackground {
         },
         clearProgress: async () => {
           await chrome.storage.local.remove('translationProgress');
-        },
-        getPendingJob: async () => {
-          const result = await chrome.storage.local.get([TRANSLATION_JOB_STORAGE_KEY]);
-          return (result[TRANSLATION_JOB_STORAGE_KEY] as BrowserTranslationJob) || null;
-        },
-        savePendingJob: async (job) => {
-          const result = await chrome.storage.local.get([TRANSLATION_JOB_STORAGE_KEY]);
-          const current = result[TRANSLATION_JOB_STORAGE_KEY] as BrowserTranslationJob | undefined;
-          if (!current || current.id === job.id || current.updatedAt <= job.updatedAt) {
-            await chrome.storage.local.set({ [TRANSLATION_JOB_STORAGE_KEY]: job });
-          }
-        },
-        clearPendingJob: async (jobId) => {
-          if (!jobId) {
-            await chrome.storage.local.remove(TRANSLATION_JOB_STORAGE_KEY);
-            return;
-          }
-
-          const result = await chrome.storage.local.get([TRANSLATION_JOB_STORAGE_KEY]);
-          const current = result[TRANSLATION_JOB_STORAGE_KEY] as BrowserTranslationJob | undefined;
-          if (!current || current.id === jobId) {
-            await chrome.storage.local.remove(TRANSLATION_JOB_STORAGE_KEY);
-          }
         },
         getVideoResult: async (videoId) => {
           const key = this.videoSubtitleKey(videoId);
@@ -238,7 +208,6 @@ class SubtitleExtensionBackground {
       chineseSubtitles: result.chinese,
       translationRunId: publication.runId,
       videoId: publication.videoId,
-      ...(publication.mode ? { translationMode: publication.mode } : {}),
     }, tabId, publication.signal);
   }
 
@@ -255,24 +224,6 @@ class SubtitleExtensionBackground {
       this.handleMessage(request, sender, sendResponse);
       return true;
     });
-
-    chrome.runtime.onStartup?.addListener(() => {
-      void this.resumePendingTranslation();
-    });
-
-    if (chrome.alarms) {
-      chrome.alarms.onAlarm.addListener((alarm) => {
-        if (alarm.name === TRANSLATION_RESUME_ALARM) {
-          void this.resumePendingTranslation();
-        }
-      });
-      void chrome.alarms.create(TRANSLATION_RESUME_ALARM, {
-        periodInMinutes: TRANSLATION_RESUME_PERIOD_MINUTES,
-      });
-    }
-
-    // Service worker 每次被重新唤醒时都主动检查一次；alarm 负责覆盖“运行中途被回收”的情况。
-    void this.resumePendingTranslation();
   }
 
   onInstall(): void {
@@ -580,7 +531,6 @@ class SubtitleExtensionBackground {
       tabId: targetTabId,
       apiConfig: normalizedApiConfig,
       videoInfo: request.videoInfo,
-      mode: request.mode,
       currentTime: request.currentTime,
       forceRestart: request.forceRestart,
     };
@@ -591,71 +541,14 @@ class SubtitleExtensionBackground {
       sendResponse({ success: true, message: '翻译已在后台启动' });
     };
 
-    // start 会先将可恢复任务写入 storage，再通过回调确认启动响应；
-    // 长任务本身仍异步运行，但不会再出现“先回复、后持久化”的空窗期。
-    void this.translationCoordinator.start(startRequest, undefined, sendStartedResponse).catch((error) => {
+    // start 会先将可恢复按需会话写入 storage，再通过回调确认启动响应。
+    void this.translationCoordinator.start(startRequest, sendStartedResponse).catch((error) => {
       console.error('后台 Translation session 运行失败:', error);
       if (!responseSent) {
         responseSent = true;
         sendResponse({ success: false, error: (error as Error).message });
       }
     });
-  }
-
-  private async resumePendingTranslation(): Promise<void> {
-    const result = await chrome.storage.local.get([TRANSLATION_JOB_STORAGE_KEY]);
-    const pendingJob = result[TRANSLATION_JOB_STORAGE_KEY] as BrowserTranslationJob | undefined;
-    if (!pendingJob || !pendingJob.request?.subtitles?.length) {
-      return;
-    }
-
-    const age = Date.now() - pendingJob.updatedAt;
-    if (age < TRANSLATION_RESUME_AFTER_MS) {
-      return;
-    }
-
-    if (age > 24 * 60 * 60 * 1000) {
-      await chrome.storage.local.remove(TRANSLATION_JOB_STORAGE_KEY);
-      return;
-    }
-
-    try {
-      if (pendingJob.request.apiConfig) {
-        assertApiConfigUsesRemoteEndpoints(pendingJob.request.apiConfig);
-        const migration = migrateApiConfig(pendingJob.request.apiConfig);
-        if (migration.changed) {
-          await chrome.storage.local.set({
-            [TRANSLATION_JOB_STORAGE_KEY]: {
-              ...pendingJob,
-              request: {
-                ...pendingJob.request,
-                apiConfig: migration.config,
-              },
-            },
-          });
-        }
-      }
-    } catch (error) {
-      await chrome.storage.local.remove(TRANSLATION_JOB_STORAGE_KEY);
-      await chrome.storage.local.set({
-        translationProgress: {
-          isTranslating: false,
-          videoId: pendingJob.request.videoId,
-          error: `已停止恢复无效 API 任务: ${(error as Error).message}`,
-          timestamp: Date.now(),
-        },
-      });
-      return;
-    }
-
-    try {
-      const resumed = await this.translationCoordinator.resumePendingJob();
-      if (resumed) {
-        console.info(`恢复中断的 Translation session: ${pendingJob.id}`);
-      }
-    } catch (error) {
-      console.error('恢复后台 Translation session 失败:', error);
-    }
   }
 
   async getTranslationPreferences(): Promise<TranslationPreferences> {
@@ -674,7 +567,7 @@ class SubtitleExtensionBackground {
     await chrome.storage.local.set({ [TRANSLATION_PREFERENCES_STORAGE_KEY]: updated });
     if (current.triggerMode === 'auto' && updated.triggerMode === 'manual') {
       const status = await this.translationCoordinator.status();
-      if (status.progress?.mode === 'on-demand' && (status.progress.activeSession || status.progress.isTranslating)) {
+      if (status.progress && (status.progress.activeSession || status.progress.isTranslating)) {
         await this.translationCoordinator.cancel({
           videoId: status.progress.videoId,
           tabId,

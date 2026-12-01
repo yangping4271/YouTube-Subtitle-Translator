@@ -1,12 +1,11 @@
 import type { CancellationSignal } from '../utils/cancellation.js';
-import type { TranslationMode } from '../types/index.js';
 
 /**
  * 浏览器内容层的翻译 run 生命周期。
  * 事件是判别联合，避免把 runId、phase 和清理语义拆成可互相矛盾的可选字段。
  */
 export type TranslationRunEvent =
-  | { type: 'activate'; runId: string; generation: number; mode?: TranslationMode }
+  | { type: 'activate'; runId: string; generation: number }
   | { type: 'invalidate'; runId: string }
   | { type: 'reset' };
 
@@ -14,7 +13,6 @@ export interface TranslationRunPublication {
   runId: string;
   videoId?: string;
   signal: CancellationSignal;
-  mode?: TranslationMode;
 }
 
 export function isTranslationPublicationForVideo(

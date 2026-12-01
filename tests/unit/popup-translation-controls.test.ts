@@ -216,19 +216,20 @@ it('打开 popup 不恢复上次失败或完成状态', async () => {
   expect(status.textContent).toBe('已加载字幕');
 });
 
-it('按需模式展示分段进度与按需跟随态，并按所选翻译方式启动任务', async () => {
+it('展示时间轴分段覆盖条与跟随状态，启动按需翻译携带当前播放时间', async () => {
   const status = { textContent: '', className: '', title: '' };
   const button = { style: {}, classList: { add() {}, remove() {} }, innerHTML: '' };
   const progressText = { textContent: '' };
-  const progressFill = { style: {} as Record<string, string> };
+  const timelineSegments = { innerHTML: '' };
+  const timelineHint = { textContent: '' };
   const sentMessages: Array<Record<string, unknown>> = [];
 
   const Popup = loadPopup(
     {
       autoLoadStatus: status,
       translateBtn: button,
-      progressRow: { style: {} },
-      progressFill,
+      timelineSegments,
+      timelineHint,
       progressText,
     },
     {
@@ -251,7 +252,7 @@ it('按需模式展示分段进度与按需跟随态，并按所选翻译方式�
 
   const controller = Object.assign(Object.create(Popup.prototype), {
     apiConfig: { openaiBaseUrl: 'https://example.com', targetLanguage: 'zh' },
-    translationPreferences: { triggerMode: 'auto', translationMode: 'on-demand' },
+    translationPreferences: { triggerMode: 'auto' },
     collectActiveProviderFromUI() {}, getActiveApiProvider() {},
     requestApiHostPermission: async () => {}, getCurrentVideoId: async () => 'vid-1',
     fetchYouTubeSubtitles: async () => [{ text: 'hello', startTime: 900, endTime: 905 }],
@@ -259,29 +260,25 @@ it('按需模式展示分段进度与按需跟随态，并按所选翻译方式�
   });
 
   controller.showTranslationProgress({
-    mode: 'on-demand',
     isTranslating: false,
     activeSession: true,
     current: 3,
     total: 12,
+    completedBatchIndices: [0, 1, 9],
+    inFlightBatchIndices: [10],
   });
-  expect(status.textContent).toBe('按需跟随中');
-  expect(progressText.textContent).toBe('3/12');
-  expect(button.innerHTML).toContain('停止按需翻译');
+  expect(status.textContent).toBe('跟随播放中');
+  expect(progressText.textContent).toBe('已译 3 / 12 段');
+  expect(timelineSegments.innerHTML).toContain('timeline-seg done');
+  expect(timelineSegments.innerHTML).toContain('timeline-seg active');
+  expect(button.innerHTML).toContain('停止翻译');
 
   controller.isTranslating = false;
   await controller.startTranslation();
   expect(sentMessages.at(-1)).toMatchObject({
     action: 'startTranslation',
-    mode: 'on-demand',
     currentTime: 900,
     forceRestart: true,
-  });
-
-  await controller.updateTranslationPreference('translationMode', 'full');
-  expect(sentMessages.at(-1)).toMatchObject({
-    action: 'updateTranslationPreferences',
-    preferences: { triggerMode: 'auto', translationMode: 'full' },
   });
 });
 
@@ -317,7 +314,7 @@ it('自动模式隐藏手动大按钮，只显示当前视频次要操作；关�
   );
 
   const controller = Object.assign(Object.create(Popup.prototype), {
-    translationPreferences: { triggerMode: 'auto', translationMode: 'on-demand' },
+    translationPreferences: { triggerMode: 'auto' },
     isTranslating: true,
     updateTranslateButton: vi.fn(),
     getCurrentVideoInfo: vi.fn(),
@@ -343,6 +340,6 @@ it('自动模式隐藏手动大按钮，只显示当前视频次要操作；关�
   expect(manualActions.style.display).toBe('flex');
   expect(sentMessages.at(-1)).toMatchObject({
     action: 'updateTranslationPreferences',
-    preferences: { triggerMode: 'manual', translationMode: 'on-demand' },
+    preferences: { triggerMode: 'manual' },
   });
 });

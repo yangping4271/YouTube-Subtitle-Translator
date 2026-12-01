@@ -11,7 +11,6 @@ import {
   type BrowserOnDemandSessionRecord,
   type BrowserTranslationCoordinatorPublisher,
   type BrowserTranslationCoordinatorStore,
-  type BrowserTranslationJob,
   type ExtensionBilingualSubtitles,
   type ExtensionTranslationExecutor,
   TranslationSessionAdapter,
@@ -189,7 +188,6 @@ describe('OnDemandTranslationSession', () => {
 describe('BrowserTranslationCoordinator on-demand lifecycle & SW wake recovery', () => {
   function createCoordinatorHarness() {
     let progress: TranslationProgress | null = null;
-    let pendingJob: BrowserTranslationJob | null = null;
     let onDemandSession: BrowserOnDemandSessionRecord | null = null;
     const cachedResults = new Map<string, VideoSubtitleData>();
 
@@ -197,9 +195,6 @@ describe('BrowserTranslationCoordinator on-demand lifecycle & SW wake recovery',
       getProgress: vi.fn(async () => progress),
       saveProgress: vi.fn(async (p) => { progress = p; }),
       clearProgress: vi.fn(async () => { progress = null; }),
-      getPendingJob: vi.fn(async () => pendingJob),
-      savePendingJob: vi.fn(async (j) => { pendingJob = j; }),
-      clearPendingJob: vi.fn(async () => { pendingJob = null; }),
       getVideoResult: vi.fn(async (videoId) => cachedResults.get(videoId) || null),
       saveVideoResult: vi.fn(async (videoId, result) => { cachedResults.set(videoId, result); }),
       clearVideoResult: vi.fn(async (videoId) => { cachedResults.delete(videoId); }),
@@ -217,7 +212,6 @@ describe('BrowserTranslationCoordinator on-demand lifecycle & SW wake recovery',
 
     const { port } = createEchoChatPort();
     const executor: ExtensionTranslationExecutor = {
-      translate: vi.fn(),
       createOnDemandSession: async (request) => {
         const coreSubtitles = request.subtitles.map((s, idx) => ({
           index: idx + 1,
@@ -262,6 +256,7 @@ describe('BrowserTranslationCoordinator on-demand lifecycle & SW wake recovery',
           get hasInFlight() { return session.hasInFlight; },
           isComplete: () => session.isComplete(),
           getCompletedBatchIndices: () => session.getCompletedBatchIndices(),
+          getInFlightBatchIndices: () => session.getInFlightBatchIndices(),
           getAggregatedResult: () => toExt(session.getAggregatedResult()),
           ensurePlaybackTime: (sec, obs = {}) => session.ensurePlaybackTime(Math.round(sec * 1000), {
             onWindowStart: obs.onWindowStart,
@@ -297,14 +292,12 @@ describe('BrowserTranslationCoordinator on-demand lifecycle & SW wake recovery',
       videoId: 'vid-ondemand',
       tabId: 9,
       subtitles,
-      mode: 'on-demand',
       currentTime: 5 * 60, // 直接从第 5 分钟开始
     });
 
     const cachedAfterStart = await harness.store.getVideoResult('vid-ondemand');
     expect(cachedAfterStart).toMatchObject({
       videoId: 'vid-ondemand',
-      mode: 'on-demand',
       isComplete: false,
       completedBatchIndices: [5],
       totalBatches: 10,

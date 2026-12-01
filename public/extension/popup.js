@@ -241,6 +241,7 @@ class PopupController {
         // 初始化API设置
         await this.loadApiConfig();
         await this.loadTranslationPreferences();
+        this.renderTimelineSegments();
         this.initApiSettingsUI();
         if (this.hasApiPermissionDraft) {
             this.switchTab('api');
@@ -770,7 +771,7 @@ class PopupController {
                         statusText = '自动监测中';
                     }
                 }
-                this.updateVideoDisplay(response.videoId, statusText);
+                this.updateVideoDisplay(response.videoId, statusText, response.title);
                 this.syncAutoModeActionButtons();
             });
         } catch {
@@ -778,13 +779,16 @@ class PopupController {
         }
     }
 
-    updateVideoDisplay(videoId, status) {
+    updateVideoDisplay(videoId, status, videoTitle = '') {
         const videoIdElement = document.getElementById('currentVideoId');
         const statusElement = document.getElementById('autoLoadStatus');
 
         if (videoIdElement) {
-            videoIdElement.textContent = videoId ? '当前视频' : '未检测到视频';
-            videoIdElement.title = videoId || '';
+            const cleanTitle = typeof videoTitle === 'string' && videoTitle.trim() && videoTitle.trim() !== 'N/A'
+                ? videoTitle.trim()
+                : '';
+            videoIdElement.textContent = videoId ? (cleanTitle || '当前视频') : '未检测到视频';
+            videoIdElement.title = cleanTitle || videoId || '';
         }
 
         if (this.isTranslating) return;
@@ -1213,7 +1217,6 @@ class PopupController {
         }
         return {
             triggerMode: preferences?.triggerMode === 'manual' ? 'manual' : 'auto',
-            translationMode: preferences?.translationMode === 'full' ? 'full' : 'on-demand',
         };
     }
 
@@ -1229,6 +1232,75 @@ class PopupController {
         this.renderTranslationPreferencesUI();
     }
 
+    renderTimelineSegments(state = {}) {
+        const container = document.getElementById('timelineSegments');
+        const hintEl = document.getElementById('timelineHint');
+        const progressText = document.getElementById('progressText');
+
+        const totalBatches = Number.isFinite(state.totalBatches) && state.totalBatches > 0
+            ? Math.floor(state.totalBatches)
+            : 0;
+        const completedSet = new Set(
+            Array.isArray(state.completedBatchIndices)
+                ? state.completedBatchIndices
+                : []
+        );
+        const inFlightSet = new Set(
+            Array.isArray(state.inFlightBatchIndices)
+                ? state.inFlightBatchIndices
+                : []
+        );
+        const completedCount = completedSet.size > 0
+            ? completedSet.size
+            : (Number.isFinite(state.completedCount) ? Math.max(0, Math.floor(state.completedCount)) : 0);
+
+        if (container) {
+            if (totalBatches === 0) {
+                container.innerHTML = Array.from({ length: 16 }, () => '<span class="timeline-seg"></span>').join('');
+            } else {
+                const slotCount = Math.min(totalBatches, 24);
+                const segmentsHtml = [];
+                for (let slot = 0; slot < slotCount; slot++) {
+                    const start = Math.floor((slot * totalBatches) / slotCount);
+                    const end = Math.max(start + 1, Math.floor(((slot + 1) * totalBatches) / slotCount));
+                    let hasActive = false;
+                    let hasDone = false;
+                    for (let idx = start; idx < end; idx++) {
+                        if (inFlightSet.has(idx)) hasActive = true;
+                        if (completedSet.has(idx)) hasDone = true;
+                    }
+                    const cls = hasActive
+                        ? 'timeline-seg active'
+                        : hasDone
+                            ? 'timeline-seg done'
+                            : 'timeline-seg';
+                    segmentsHtml.push(`<span class="${cls}"></span>`);
+                }
+                container.innerHTML = segmentsHtml.join('');
+            }
+        }
+
+        if (hintEl) {
+            if (state.isComplete && totalBatches > 0) {
+                hintEl.textContent = '全部片段已缓存';
+            } else if (inFlightSet.size > 0) {
+                hintEl.textContent = '正在翻译当前播放片段';
+            } else if (completedCount > 0) {
+                hintEl.textContent = '仅翻译观看位置附近';
+            } else if (state.preparing) {
+                hintEl.textContent = '正在获取字幕并定位当前进度';
+            } else {
+                hintEl.textContent = '未开始翻译';
+            }
+        }
+
+        if (progressText) {
+            progressText.textContent = totalBatches > 0
+                ? `已译 ${completedCount} / ${totalBatches} 段`
+                : `已译 ${completedCount} 段`;
+        }
+    }
+
     renderTranslationPreferencesUI() {
         const prefs = this.normalizeTranslationPreferences(this.translationPreferences);
         const isAuto = prefs.triggerMode === 'auto';
@@ -1240,23 +1312,8 @@ class PopupController {
         const autoDesc = document.getElementById('autoTranslateDesc');
         if (autoDesc) {
             autoDesc.textContent = isAuto
-                ? '打开新英文视频自动启动'
-                : '关闭后仅在手动点击时翻译';
-        }
-        const modeDesc = document.getElementById('translationModeDesc');
-        if (modeDesc) {
-            modeDesc.textContent = prefs.translationMode === 'on-demand'
-                ? '跟随播放进度，随看随翻'
-                : '一次性翻译整部视频全部字幕';
-        }
-
-        const modeGroup = document.getElementById('translationModeGroup');
-        if (modeGroup && typeof modeGroup.querySelectorAll === 'function') {
-            modeGroup.querySelectorAll('.segment-btn').forEach((btn) => {
-                const isActive = btn.dataset?.value === prefs.translationMode;
-                btn.classList.toggle('active', isActive);
-                btn.setAttribute('aria-checked', String(isActive));
-            });
+                ? '打开新英文视频自动随看随翻'
+                : '关闭后仅在手动点击时启动';
         }
 
         const autoActions = document.getElementById('autoModeActions');
@@ -1314,10 +1371,8 @@ class PopupController {
         }
 
         if (key === 'triggerMode' && previous.triggerMode === 'auto' && next.triggerMode === 'manual') {
-            const progressRow = document.getElementById('progressRow');
             if (this.isTranslating) {
                 this.resetTranslationButton();
-                if (progressRow) progressRow.style.display = 'none';
             }
             await this.getCurrentVideoInfo();
             await this.updateTranslateButton();
@@ -1337,12 +1392,21 @@ class PopupController {
 
     async checkTranslationProgress() {
         try {
-            const progress = (await this.getTranslationStatus()).progress;
+            const status = await this.getTranslationStatus();
+            const progress = status.progress;
 
             if (progress && (progress.isTranslating || progress.activeSession)) {
                 this.isTranslating = true;
                 this.showTranslationProgress(progress);
                 this.startProgressListener();
+            } else if (status.cachedResult) {
+                const cached = status.cachedResult;
+                this.renderTimelineSegments({
+                    totalBatches: cached.totalBatches || 0,
+                    completedBatchIndices: cached.completedBatchIndices || [],
+                    completedCount: cached.completedBatchIndices?.length || 0,
+                    isComplete: Boolean(cached.isComplete),
+                });
             }
         } catch {}
     }
@@ -1350,7 +1414,7 @@ class PopupController {
     setLoadStatus(text, variant = '', detail = '') {
         const statusElement = document.getElementById('autoLoadStatus');
         if (!statusElement) return;
-        const className = variant ? `load-status ${variant}` : 'load-status';
+        const className = variant ? `info-value load-status ${variant}` : 'info-value load-status';
         const title = detail || text;
         if (
             statusElement.textContent === text
@@ -1366,35 +1430,35 @@ class PopupController {
 
     showTranslationProgress(progress) {
         this.isTranslating = true;
-        const isOnDemand = progress.mode === 'on-demand';
         const translateBtn = document.getElementById('translateBtn');
-        const progressRow = document.getElementById('progressRow');
-        const progressFill = document.getElementById('progressFill');
-        const progressText = document.getElementById('progressText');
 
         if (translateBtn) {
-            translateBtn.disabled = false; // 允许点击取消
-            translateBtn.innerHTML = isOnDemand
-                ? '<span class="btn-text">停止按需翻译</span>'
-                : '<span class="btn-text">取消翻译</span>';
+            translateBtn.disabled = false; // 允许点击停止
+            translateBtn.innerHTML = '<span class="btn-text">停止翻译</span>';
             translateBtn.classList.add('translating');
-
         }
-        if (progressRow) progressRow.style.display = 'flex';
 
         const current = Number.isFinite(progress.current) ? progress.current : 0;
         const total = Number.isFinite(progress.total) && progress.total > 0
             ? progress.total
             : 0;
-        const percent = total > 0 ? Math.round((current / total) * 100) : 0;
-        if (progressFill) progressFill.style.width = percent + '%';
-        if (progressText) {
-            progressText.textContent = isOnDemand && total > 0
-                ? `${current}/${total}`
-                : `${percent}%`;
-        }
-        if (isOnDemand && !progress.isTranslating && progress.activeSession) {
-            this.setLoadStatus('按需跟随中', 'success');
+        const completedBatchIndices = Array.isArray(progress.completedBatchIndices)
+            ? progress.completedBatchIndices
+            : Array.from({ length: current }, (_, i) => i);
+        const inFlightBatchIndices = Array.isArray(progress.inFlightBatchIndices)
+            ? progress.inFlightBatchIndices
+            : [];
+
+        this.renderTimelineSegments({
+            totalBatches: total,
+            completedBatchIndices,
+            inFlightBatchIndices,
+            completedCount: current,
+            isComplete: Boolean(progress.completed),
+        });
+
+        if (!progress.isTranslating && progress.activeSession) {
+            this.setLoadStatus('跟随播放中', 'success');
         } else {
             this.setLoadStatus('翻译中', 'translating');
         }
@@ -1403,8 +1467,6 @@ class PopupController {
 
     showTranslationError(error, { notify = true } = {}) {
         const detail = formatPopupError(error);
-        const progressRow = document.getElementById('progressRow');
-        if (progressRow) progressRow.style.display = 'none';
         this.setLoadStatus('失败', 'error', detail);
         if (notify) Toast.error(error);
         this.resetTranslationButton();
@@ -1412,15 +1474,18 @@ class PopupController {
     }
 
     async showTranslationCompleted(options = {}) {
-        const progressFill = document.getElementById('progressFill');
-        const progressText = document.getElementById('progressText');
         this.setLoadStatus('完成', 'success');
-        if (progressFill) progressFill.style.width = '100%';
-        if (progressText) progressText.textContent = '100%';
+        if (options.progress) {
+            const total = options.progress.total || 0;
+            this.renderTimelineSegments({
+                totalBatches: total,
+                completedBatchIndices: options.progress.completedBatchIndices || Array.from({ length: total }, (_, i) => i),
+                completedCount: total,
+                isComplete: true,
+            });
+        }
 
         if (options.enableSubtitle) {
-            const subtitleToggle = document.getElementById('subtitleToggle');
-            if (subtitleToggle) subtitleToggle.checked = true;
             await this.toggleSubtitle(true);
         }
 
@@ -1448,7 +1513,7 @@ class PopupController {
                 if (!this._progressListener) return;
                 chrome.storage.onChanged.removeListener(this._progressListener);
                 this._progressListener = null;
-                await this.showTranslationCompleted({ enableSubtitle: true });
+                await this.showTranslationCompleted({ enableSubtitle: true, progress: newValue });
             } else if (!this.isTranslating) {
                 await this.getCurrentVideoInfo();
             }
@@ -1459,7 +1524,7 @@ class PopupController {
     }
 
     /**
-     * 强制重置翻译状态
+     * 停止当前视频的按需翻译会话
      */
     async forceResetTranslation() {
         if (this._isCancelling) return;
@@ -1469,7 +1534,6 @@ class PopupController {
         this._translationOperation = null;
         const currentVideoId = operation?.videoId || await this.getCurrentVideoId();
 
-        // 取消、进度和当前视频缓存由 Translation session 统一清理
         try {
             await chrome.runtime.sendMessage({
                 action: 'cancelTranslation',
@@ -1483,20 +1547,12 @@ class PopupController {
             this._progressListener = null;
         }
 
-        // 重置进度条
-        const progressRow = document.getElementById('progressRow');
-        const progressFill = document.getElementById('progressFill');
-        const progressText = document.getElementById('progressText');
-        if (progressFill) progressFill.style.width = '0%';
-        if (progressText) progressText.textContent = '0%';
-        if (progressRow) progressRow.style.display = 'none';
-
         const isAuto = this.translationPreferences?.triggerMode === 'auto';
         if (isAuto) {
             this.currentAutoSkipReason = 'paused';
             this.setLoadStatus('已暂停本视频');
         } else {
-            this.setLoadStatus('已取消');
+            this.setLoadStatus('已停止');
         }
 
         // 重置 UI
@@ -1539,6 +1595,14 @@ class PopupController {
 
         if (cached && (cached.englishSubtitles?.length > 0 || cached.chineseSubtitles?.length > 0)) {
             translateBtn.innerHTML = '<span class="btn-text">重新翻译</span>';
+            if (cached.totalBatches) {
+                this.renderTimelineSegments({
+                    totalBatches: cached.totalBatches,
+                    completedBatchIndices: cached.completedBatchIndices || [],
+                    completedCount: cached.completedBatchIndices?.length || 0,
+                    isComplete: Boolean(cached.isComplete),
+                });
+            }
         } else {
             translateBtn.innerHTML = '<span class="btn-text">开始翻译</span>';
         }
@@ -1580,18 +1644,6 @@ class PopupController {
                 void this.retranslateCurrentVideo()
             );
         }
-
-        const modeGroup = document.getElementById('translationModeGroup');
-        if (modeGroup && typeof modeGroup.querySelectorAll === 'function') {
-            modeGroup.querySelectorAll('.segment-btn').forEach((btn) => {
-                btn.addEventListener('click', () => {
-                    const value = btn.dataset?.value;
-                    if (value) {
-                        void this.updateTranslationPreference('translationMode', value);
-                    }
-                });
-            });
-        }
     }
 
     async startTranslation() {
@@ -1611,29 +1663,19 @@ class PopupController {
         this._translationOperation = operation;
         const isCurrent = () => this._translationOperation === operation;
         const translateBtn = document.getElementById('translateBtn');
-        const progressRow = document.getElementById('progressRow');
-
-        const translationMode = this.translationPreferences?.translationMode || 'on-demand';
 
         try {
             this.isTranslating = true;
             this.currentAutoSkipReason = null;
             this.syncAutoModeActionButtons();
 
-            // 立即将按钮变成"取消翻译"或"停止按需翻译"状态
             if (translateBtn) {
-                translateBtn.disabled = false; // 不禁用按钮，允许点击取消
-                translateBtn.innerHTML = translationMode === 'on-demand'
-                    ? '<span class="btn-text">停止按需翻译</span>'
-                    : '<span class="btn-text">取消翻译</span>';
+                translateBtn.disabled = false;
+                translateBtn.innerHTML = '<span class="btn-text">停止翻译</span>';
                 translateBtn.classList.add('translating');
             }
 
-            if (progressRow) progressRow.style.display = 'flex';
-            const progressFill = document.getElementById('progressFill');
-            const progressText = document.getElementById('progressText');
-            if (progressFill) progressFill.style.width = '0%';
-            if (progressText) progressText.textContent = '0%';
+            this.renderTimelineSegments({ preparing: true });
             this.setLoadStatus('翻译中', 'translating');
 
             await this.requestApiHostPermission(
@@ -1683,7 +1725,7 @@ class PopupController {
 
             if (!isCurrent()) return;
 
-            // 2. 发送消息到后台启动翻译（popup关闭后仍可继续）
+            // 2. 发送消息到后台启动按需翻译（popup关闭后仍可继续）
             const response = await chrome.runtime.sendMessage({
                 action: 'startTranslation',
                 subtitles: subtitles,
@@ -1691,7 +1733,6 @@ class PopupController {
                 videoId: currentVideoId,
                 apiConfig: this.apiConfig,
                 videoInfo: videoInfo,
-                mode: translationMode,
                 currentTime: currentTime,
                 forceRestart: true
             });

@@ -16,7 +16,6 @@ import type {
   ApiConfig,
   SimpleSubtitleEntry,
   SubtitleStyleSettings,
-  TranslationMode,
   TranslationPreferences,
   TranslationProgress,
   VideoSubtitleData,
@@ -67,7 +66,6 @@ interface ChromeMessage {
   videoId?: string;
   translationRunId?: string;
   translationRunEvent?: TranslationRunEvent;
-  translationMode?: TranslationMode;
   preferences?: Partial<TranslationPreferences>;
 }
 
@@ -204,12 +202,9 @@ export class YouTubeSubtitleOverlay {
       // 获取完整的视频信息（包括说明和 AI 摘要）
       const videoInfo = getVideoInfo();
 
-      const result = await chrome.storage.local.get(['apiConfig', 'translationPreferences']);
+      const result = await chrome.storage.local.get(['apiConfig']);
       const apiConfig = result.apiConfig || {};
       const targetLanguage = (apiConfig as { targetLanguage?: string }).targetLanguage || 'zh';
-      const preferences = normalizeTranslationPreferences(
-        result.translationPreferences as Partial<TranslationPreferences> | undefined
-      );
 
       this.manuallyStoppedVideoIds?.delete(videoId);
       this.lastAutoSkipReason = null;
@@ -220,7 +215,6 @@ export class YouTubeSubtitleOverlay {
         videoId,
         apiConfig,
         videoInfo,  // 传递完整的视频信息
-        mode: preferences.translationMode,
         currentTime: this.currentVideo?.currentTime || 0,
         forceRestart: true,
       });
@@ -246,9 +240,7 @@ export class YouTubeSubtitleOverlay {
         case 'loadBilingualSubtitles':
           if (!isTranslationPublicationForVideo(request.videoId, this.getVideoId())) break;
           if (!this.translationRunGate.accepts(request.translationRunId)) break;
-          if (request.translationMode === 'on-demand') {
-            this.onDemandActiveVideoId = null;
-          }
+          this.onDemandActiveVideoId = null;
           this.loadBilingualSubtitles(
             request.englishSubtitles || [],
             request.chineseSubtitles || []
@@ -257,9 +249,7 @@ export class YouTubeSubtitleOverlay {
         case 'appendBilingualSubtitles':
           if (!isTranslationPublicationForVideo(request.videoId, this.getVideoId())) break;
           if (!this.translationRunGate.accepts(request.translationRunId)) break;
-          if (request.translationMode === 'on-demand') {
-            this.onDemandActiveVideoId = request.videoId || this.getVideoId();
-          }
+          this.onDemandActiveVideoId = request.videoId || this.getVideoId();
           this.loadBilingualSubtitles(
             request.englishSubtitles || [],
             request.chineseSubtitles || [],
@@ -271,9 +261,7 @@ export class YouTubeSubtitleOverlay {
             if (this.translationRunGate.apply(request.translationRunEvent)) {
               if (request.translationRunEvent.type === 'activate') {
                 const activeVideoId = this.getVideoId();
-                this.onDemandActiveVideoId = request.translationRunEvent.mode === 'on-demand'
-                  ? activeVideoId
-                  : null;
+                this.onDemandActiveVideoId = activeVideoId;
                 this.lastSyncedPlaybackTime = -1;
                 if (activeVideoId) {
                   this.manuallyStoppedVideoIds?.delete(activeVideoId);
@@ -1092,9 +1080,7 @@ export class YouTubeSubtitleOverlay {
         (cached?.chineseSubtitles?.length || 0) > 0 ||
         (cached?.subtitleData?.length || 0) > 0
       );
-      const hasCompleteCache = hasCachedEntries && (
-        cached?.isComplete === true || cached?.mode !== 'on-demand'
-      );
+      const hasCompleteCache = hasCachedEntries && cached?.isComplete !== false;
       if (hasCompleteCache) {
         return;
       }
@@ -1177,11 +1163,9 @@ export class YouTubeSubtitleOverlay {
       const videoInfo = getVideoInfo();
       const currentTime = video?.currentTime || 0;
 
-      if (preferences.translationMode === 'on-demand') {
-        this.onDemandActiveVideoId = videoId;
-        this.lastSyncedPlaybackTime = currentTime;
-        this.lastPlaybackSyncAt = Date.now();
-      }
+      this.onDemandActiveVideoId = videoId;
+      this.lastSyncedPlaybackTime = currentTime;
+      this.lastPlaybackSyncAt = Date.now();
 
       await chrome.runtime.sendMessage({
         action: 'startTranslation',
@@ -1190,7 +1174,6 @@ export class YouTubeSubtitleOverlay {
         videoId,
         apiConfig: migration.config,
         videoInfo,
-        mode: preferences.translationMode,
         currentTime,
       });
     } catch {
@@ -1280,8 +1263,7 @@ export class YouTubeSubtitleOverlay {
 
       if (
         currentVideoId &&
-        status?.progress?.activeSession &&
-        status?.progress?.mode === 'on-demand'
+        status?.progress?.activeSession
       ) {
         this.onDemandActiveVideoId = currentVideoId;
         this.reportPlaybackTime(true);
