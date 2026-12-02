@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 import type { ApiConfig, ApiProviderConfig } from '../../src/types';
 import * as apiConfig from '../../src/utils/api-config';
-import { getApiHostPermissionPattern } from '../../src/extension/config-bridge';
+import { popupConfigBridge } from '../../src/extension/config-bridge';
 
 const source = readFileSync(new URL('../../public/extension/popup.js', import.meta.url), 'utf8');
 
@@ -23,11 +23,18 @@ function harness() {
     permissionCallback = callback;
     opened();
   });
-  const Popup = runInNewContext(`${source}\nToast.success = () => {}; Toast.error = () => {}; PopupController`, {
-    window: { SubtitleConfig: { ...apiConfig, getApiHostPermissionPattern } },
-    document: { addEventListener() {}, getElementById: () => null },
-    chrome: { storage: { local: storage }, runtime: {}, permissions: { request } },
-  });
+  const testApiProvider = vi.fn(async () => {});
+  const toastErrors: string[] = [];
+  const Popup = runInNewContext(
+    `${source}\nToast.success = () => {}; Toast.error = (msg) => __recordToastError(msg); PopupController`,
+    {
+      window: { SubtitleConfig: { ...apiConfig, ...popupConfigBridge, testApiProvider } },
+      document: { addEventListener() {}, getElementById: () => null },
+      chrome: { storage: { local: storage }, runtime: {}, permissions: { request } },
+      URL,
+      __recordToastError: (msg: string) => toastErrors.push(msg),
+    }
+  );
   const create = () => Object.assign(Object.create(Popup.prototype), {
     apiConfig: structuredClone(stored.apiConfig), newApiProviderDraft: null,
     loadApiConfigToUI: vi.fn(), showApiStatus: vi.fn(),
@@ -38,7 +45,7 @@ function harness() {
     id: 'custom-test', name: 'Test provider', openaiBaseUrl: 'https://example.com/v1',
     openaiApiKey: 'test-only-key', llmModel: 'test-model', threadNum: 7,
   });
-  return { controller, create, stored, storage, request, permissionOpened,
+  return { controller, create, stored, storage, request, testApiProvider, toastErrors, permissionOpened,
     grant: (granted: boolean) => permissionCallback(granted) };
 }
 
@@ -109,4 +116,68 @@ it('删除自定义供应商后立即持久化，重开 popup 不再出现', asy
   await reopened.loadApiConfig();
   expect(reopened.apiConfig.providers?.some((provider: { id: string }) => provider.id === 'custom-test')).toBe(false);
   expect(reopened.getActiveApiProvider()).toBeNull();
+});
+
+it('取消新建草稿会清理内存草稿与 apiPermissionDraft', async () => {
+  const h = harness();
+  h.stored.apiPermissionDraft = {
+    apiConfig: structuredClone(h.stored.apiConfig),
+    newApiProviderDraft: structuredClone(h.controller.newApiProviderDraft),
+  };
+  h.controller.hasApiPermissionDraft = true;
+
+  await h.controller.cancelApiProviderDraft();
+
+  expect(h.controller.newApiProviderDraft).toBeNull();
+  expect(h.controller.hasApiPermissionDraft).toBe(false);
+  expect(h.stored.apiPermissionDraft).toBeUndefined();
+});
+
+it('自定义 URL 非法时在请求权限前直接报错', async () => {
+  const h = harness();
+  h.controller.newApiProviderDraft.openaiBaseUrl = 'http://example.com/v1';
+
+  await h.controller.saveApiConfigFromUI();
+
+  expect(h.request).not.toHaveBeenCalled();
+  expect(h.toastErrors[0]).toContain('HTTPS');
+});
+
+it('测试已保存的第三方配置成功后清理 apiPermissionDraft，且空名称保存自动使用域名', async () => {
+  const h = harness();
+  h.request.mockImplementation((_options, callback) => callback(true));
+  h.controller.newApiProviderDraft.name = '';
+  h.controller.newApiProviderDraft.openaiBaseUrl = 'https://api.siliconflow.cn/v1';
+  h.controller.newApiProviderDraft.openaiApiKey = '';
+
+  await h.controller.saveApiConfigFromUI();
+  const savedProvider = h.stored.apiConfig.providers?.find(p => p.id === 'custom-test');
+  expect(savedProvider?.name).toBe('api.siliconflow.cn');
+  expect(h.stored.apiPermissionDraft).toBeUndefined();
+
+  await h.controller.testApiConnection();
+  expect(h.testApiProvider).toHaveBeenCalledTimes(1);
+  expect(h.stored.apiPermissionDraft).toBeUndefined();
+  expect(h.controller.hasApiPermissionDraft).toBe(false);
+});
+
+it('内置供应商空 API Key 允许保存并提示警告，但测试连接时拦截', async () => {
+  const h = harness();
+  const controller = h.create();
+  controller.apiConfig.activeProviderId = 'openai';
+  const openai = controller.apiConfig.providers.find((p: ApiProviderConfig) => p.id === 'openai');
+  openai.openaiApiKey = '';
+  openai.llmModel = 'gpt-4.1-mini';
+
+  await controller.saveApiConfigFromUI();
+  expect(h.stored.apiConfig.activeProviderId).toBe('openai');
+  expect(controller.showApiStatus).toHaveBeenCalledWith(
+    'warning',
+    '配置已保存；官方供应商调用前需填写 API Key'
+  );
+
+  controller.showApiStatus.mockClear();
+  await controller.testApiConnection();
+  expect(h.testApiProvider).not.toHaveBeenCalled();
+  expect(controller.showApiStatus).toHaveBeenLastCalledWith('error', '请填写 API Key');
 });

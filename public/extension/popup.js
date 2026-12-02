@@ -55,6 +55,9 @@ class PopupController {
             window.SubtitleConfig.DEFAULT_API_CONFIG
         );
         this.newApiProviderDraft = null;
+        this.pendingDeleteProviderId = null;
+        this.pendingDeleteTimer = null;
+        this.permissionCheckSeq = 0;
         this.isTranslating = false;
         this.currentAutoSkipReason = null;
         this.hasActiveVideo = false;
@@ -171,6 +174,21 @@ class PopupController {
         this.apiConfig.disableThinking = true;
     }
 
+    deriveProviderDisplayName(provider) {
+        const trimmedName = typeof provider?.name === 'string' ? provider.name.trim() : '';
+        if (trimmedName) return trimmedName;
+        const baseUrl = typeof provider?.openaiBaseUrl === 'string'
+            ? provider.openaiBaseUrl.trim()
+            : '';
+        if (baseUrl) {
+            try {
+                const parsed = new URL(baseUrl);
+                if (parsed.hostname) return parsed.hostname;
+            } catch {}
+        }
+        return 'OpenAI 兼容';
+    }
+
     collectActiveProviderFromUI() {
         const provider = this.getEditingApiProvider();
         const providerName = document.getElementById('apiProviderName');
@@ -184,7 +202,7 @@ class PopupController {
         if (apiKey) provider.openaiApiKey = apiKey.value.trim();
         if (llmModel) provider.llmModel = llmModel.value.trim();
         if (!this.isDefaultApiProvider(provider)) {
-            if (providerName) provider.name = providerName.value.trim() || '未命名供应商';
+            if (providerName) provider.name = providerName.value.trim();
             if (apiBaseUrl) provider.openaiBaseUrl = apiBaseUrl.value.trim();
         }
         if (targetLanguage) this.apiConfig.targetLanguage = targetLanguage.value;
@@ -198,22 +216,132 @@ class PopupController {
         return provider;
     }
 
-    setApiProviderFieldMutability(provider) {
+    resetDeleteConfirmation() {
+        if (this.pendingDeleteTimer) {
+            clearTimeout(this.pendingDeleteTimer);
+            this.pendingDeleteTimer = null;
+        }
+        this.pendingDeleteProviderId = null;
+        const deleteProviderBtn = document.getElementById('deleteProviderBtn');
+        if (deleteProviderBtn) {
+            deleteProviderBtn.textContent = '删除';
+            deleteProviderBtn.classList.remove('confirming');
+        }
+    }
+
+    getModelPlaceholder(provider) {
+        if (!provider) return '输入模型名称';
+        const hints = {
+            openai: '例如：gpt-4.1-mini',
+            openrouter: '例如：openai/gpt-4.1-mini',
+            deepseek: '例如：deepseek-chat',
+        };
+        return hints[provider.id] || '输入服务端支持的模型 ID';
+    }
+
+    refreshApiPermissionNotice(provider) {
+        const noticeEl = document.getElementById('apiPermissionNotice');
+        const seq = (this.permissionCheckSeq = (this.permissionCheckSeq || 0) + 1);
+        if (!noticeEl) return;
+
+        noticeEl.style.display = 'none';
+        if (
+            !provider
+            || this.isDefaultApiProvider(provider)
+            || this.newApiProviderDraft
+            || !provider.openaiBaseUrl
+            || !chrome.permissions
+            || typeof chrome.permissions.contains !== 'function'
+        ) {
+            return;
+        }
+
+        let originPattern;
+        try {
+            originPattern = window.SubtitleConfig.getApiHostPermissionPattern(provider.openaiBaseUrl);
+        } catch {
+            return;
+        }
+
+        chrome.permissions.contains({ origins: [originPattern] }, (granted) => {
+            if (seq !== this.permissionCheckSeq || chrome.runtime?.lastError) return;
+            noticeEl.style.display = granted ? 'none' : '';
+        });
+    }
+
+    updateApiTabViewState(provider) {
         const isDefaultProvider = this.isDefaultApiProvider(provider);
-        const lockedFieldIds = ['apiProviderName', 'apiBaseUrl'];
-        lockedFieldIds.forEach(id => {
-            const field = document.getElementById(id);
-            if (field) field.disabled = Boolean(provider && isDefaultProvider);
-        });
-        ['apiBaseUrl'].forEach(id => {
-            const field = document.getElementById(id);
-            if (field) field.required = Boolean(provider && !isDefaultProvider);
-        });
+        const mode = !provider ? 'none' : isDefaultProvider ? 'builtin' : 'custom';
+
+        const apiTab = document.getElementById('apiTab');
+        if (apiTab) apiTab.dataset.mode = mode;
+
+        const providerHint = document.getElementById('apiProviderHint');
+        if (providerHint) {
+            if (mode === 'builtin') {
+                providerHint.textContent = `官方端点 ${this.getApiBaseUrlInputValue(provider)}（内置权限，免授权）`;
+                providerHint.style.display = '';
+            } else if (mode === 'custom') {
+                providerHint.textContent = 'OpenAI 兼容协议（支持第三方中转、自建网关及本地服务）';
+                providerHint.style.display = '';
+            } else {
+                providerHint.textContent = '';
+                providerHint.style.display = 'none';
+            }
+        }
+
+        const apiKeyBadge = document.getElementById('apiKeyBadge');
+        if (apiKeyBadge) {
+            if (mode === 'builtin') {
+                apiKeyBadge.textContent = '官方必需';
+                apiKeyBadge.className = 'setting-badge required';
+            } else if (mode === 'custom') {
+                apiKeyBadge.textContent = '免鉴权可留空';
+                apiKeyBadge.className = 'setting-badge';
+            } else {
+                apiKeyBadge.textContent = '';
+                apiKeyBadge.className = 'setting-badge';
+            }
+        }
+
+        const apiKey = document.getElementById('apiKey');
+        if (apiKey) {
+            apiKey.placeholder = mode === 'custom'
+                ? '选填，本地或免鉴权服务可留空'
+                : '请输入 API Key';
+        }
+
+        const apiProviderName = document.getElementById('apiProviderName');
+        if (apiProviderName) apiProviderName.disabled = mode !== 'custom';
+
+        const apiBaseUrl = document.getElementById('apiBaseUrl');
+        if (apiBaseUrl) {
+            apiBaseUrl.disabled = mode !== 'custom';
+            apiBaseUrl.required = mode === 'custom';
+        }
+
         const llmModel = document.getElementById('llmModel');
         if (llmModel) {
-            llmModel.disabled = false;
-            llmModel.required = Boolean(provider);
+            llmModel.disabled = mode === 'none';
+            llmModel.required = mode !== 'none';
+            llmModel.placeholder = this.getModelPlaceholder(provider);
         }
+
+        const isDraft = Boolean(this.newApiProviderDraft);
+        const addProviderBtn = document.getElementById('addProviderBtn');
+        if (addProviderBtn) addProviderBtn.style.display = isDraft ? 'none' : '';
+
+        const cancelDraftBtn = document.getElementById('cancelDraftBtn');
+        if (cancelDraftBtn) cancelDraftBtn.style.display = isDraft ? '' : 'none';
+
+        const deleteProviderBtn = document.getElementById('deleteProviderBtn');
+        if (deleteProviderBtn) {
+            const canDelete = mode === 'custom' && !isDraft;
+            deleteProviderBtn.style.display = canDelete ? '' : 'none';
+            deleteProviderBtn.disabled = !canDelete;
+        }
+        this.resetDeleteConfirmation();
+        this.refreshApiPermissionNotice(provider);
     }
 
     escapeHtml(text) {
@@ -864,7 +992,6 @@ class PopupController {
     loadApiConfigToUI() {
         this.apiConfig = window.SubtitleConfig.normalizeApiConfig(this.apiConfig);
         const activeProvider = this.getEditingApiProvider();
-        const providerSelect = document.getElementById('apiProviderSelect');
         const providerName = document.getElementById('apiProviderName');
         const apiBaseUrl = document.getElementById('apiBaseUrl');
         const apiKey = document.getElementById('apiKey');
@@ -872,21 +999,7 @@ class PopupController {
         const targetLanguage = document.getElementById('targetLanguage');
         const threadNum = document.getElementById('threadNum');
 
-        if (providerSelect) {
-            const providers = this.newApiProviderDraft
-                ? [...this.apiConfig.providers, this.newApiProviderDraft]
-                : this.apiConfig.providers;
-            providerSelect.innerHTML = [
-                '<option value="" disabled hidden>请选择模型</option>',
-                ...providers.map(provider =>
-                `<option value="${this.escapeHtml(provider.id)}">${this.escapeHtml(provider.name || '未命名供应商')}</option>`
-                )
-            ].join('');
-            this.setSelectValue(
-                providerSelect,
-                this.newApiProviderDraft?.id || this.apiConfig.activeProviderId
-            );
-        }
+        this.renderApiProviderOptions();
         if (providerName) providerName.value = activeProvider?.name || '';
         if (apiBaseUrl) apiBaseUrl.value = this.getApiBaseUrlInputValue(activeProvider);
         if (apiKey) apiKey.value = activeProvider?.openaiApiKey || '';
@@ -897,14 +1010,7 @@ class PopupController {
                 window.SubtitleConfig.DEFAULT_API_CONFIG.threadNum;
         }
         this.updateConcurrencyInputLimit(activeProvider?.llmModel || '');
-        this.setApiProviderFieldMutability(activeProvider);
-
-        const deleteProviderBtn = document.getElementById('deleteProviderBtn');
-        if (deleteProviderBtn) {
-            const isDefaultProvider = this.isDefaultApiProvider(activeProvider);
-            deleteProviderBtn.disabled = !activeProvider || Boolean(this.newApiProviderDraft) || isDefaultProvider;
-            deleteProviderBtn.title = '删除供应商';
-        }
+        this.updateApiTabViewState(activeProvider);
 
         // 检查API状态
         if (this.newApiProviderDraft) {
@@ -920,12 +1026,16 @@ class PopupController {
                 if (this.newApiProviderDraft) {
                     if (e.target.value === this.newApiProviderDraft.id) return;
                     this.newApiProviderDraft = null;
+                    this.hasApiPermissionDraft = false;
+                    Promise.resolve(chrome.storage.local.remove('apiPermissionDraft')).catch(() => {});
                 } else {
                     this.collectActiveProviderFromUI();
                 }
                 this.apiConfig.activeProviderId = e.target.value;
                 this.apiConfig.requiresProviderSelection = !e.target.value;
                 this.syncActiveProviderFields();
+                const apiStatus = document.getElementById('apiStatus');
+                if (apiStatus) apiStatus.style.display = 'none';
                 this.loadApiConfigToUI();
             });
         }
@@ -937,7 +1047,12 @@ class PopupController {
 
         const deleteProviderBtn = document.getElementById('deleteProviderBtn');
         if (deleteProviderBtn) {
-            deleteProviderBtn.addEventListener('click', () => this.deleteActiveApiProvider());
+            deleteProviderBtn.addEventListener('click', () => this.handleDeleteProviderClick());
+        }
+
+        const cancelDraftBtn = document.getElementById('cancelDraftBtn');
+        if (cancelDraftBtn) {
+            cancelDraftBtn.addEventListener('click', () => this.cancelApiProviderDraft());
         }
 
         const providerName = document.getElementById('apiProviderName');
@@ -945,8 +1060,8 @@ class PopupController {
             providerName.addEventListener('input', (e) => {
                 const provider = this.getEditingApiProvider();
                 if (!provider || this.isDefaultApiProvider(provider)) return;
-                provider.name = e.target.value.trim() || '未命名供应商';
-                this.loadApiProviderOptions();
+                provider.name = e.target.value.trim();
+                this.renderApiProviderOptions();
             });
         }
 
@@ -957,6 +1072,9 @@ class PopupController {
                 const provider = this.getEditingApiProvider();
                 if (!provider || this.isDefaultApiProvider(provider)) return;
                 provider.openaiBaseUrl = e.target.value.trim();
+                this.permissionCheckSeq = (this.permissionCheckSeq || 0) + 1;
+                const noticeEl = document.getElementById('apiPermissionNotice');
+                if (noticeEl) noticeEl.style.display = 'none';
                 if (!this.newApiProviderDraft) this.syncActiveProviderFields();
             };
             apiBaseUrl.addEventListener('input', updateBaseUrl);
@@ -966,12 +1084,14 @@ class PopupController {
         // API Key
         const apiKey = document.getElementById('apiKey');
         if (apiKey) {
-            apiKey.addEventListener('change', (e) => {
+            const updateApiKey = (e) => {
                 const provider = this.getEditingApiProvider();
                 if (!provider) return;
                 provider.openaiApiKey = e.target.value.trim();
                 if (!this.newApiProviderDraft) this.syncActiveProviderFields();
-            });
+            };
+            apiKey.addEventListener('input', updateApiKey);
+            apiKey.addEventListener('change', updateApiKey);
         }
 
         // API Key 可见性切换
@@ -998,13 +1118,20 @@ class PopupController {
             });
         }
 
-        // 主翻译区的目标语言
+        // 主翻译区的目标语言（仅更新存储中的 targetLanguage，避免把 API 页未保存编辑一并落盘）
         const targetLanguage = document.getElementById('targetLanguage');
         if (targetLanguage) {
             targetLanguage.addEventListener('change', async (e) => {
-                this.apiConfig.targetLanguage = e.target.value;
+                const nextLanguage = e.target.value;
+                this.apiConfig.targetLanguage = nextLanguage;
                 try {
-                    await this.persistApiConfig();
+                    const result = await chrome.storage.local.get(['apiConfig']);
+                    const storedConfig = window.SubtitleConfig.normalizeApiConfig(
+                        result?.apiConfig || this.apiConfig
+                    );
+                    storedConfig.targetLanguage = nextLanguage;
+                    const migration = window.SubtitleConfig.migrateApiConfig(storedConfig);
+                    await chrome.storage.local.set({ apiConfig: migration.config });
                 } catch {}
             });
         }
@@ -1036,25 +1163,90 @@ class PopupController {
 
     }
 
-    loadApiProviderOptions() {
+    renderApiProviderOptions() {
         const providerSelect = document.getElementById('apiProviderSelect');
         if (!providerSelect) return;
 
-        const providers = this.newApiProviderDraft
-            ? [...this.apiConfig.providers, this.newApiProviderDraft]
-            : this.apiConfig.providers;
-        providerSelect.innerHTML = providers.map(provider =>
-            `<option value="${this.escapeHtml(provider.id)}">${this.escapeHtml(provider.name || '未命名供应商')}</option>`
-        ).join('');
+        const builtinProviders = this.apiConfig.providers.filter(provider =>
+            this.isDefaultApiProvider(provider)
+        );
+        const customProviders = this.apiConfig.providers.filter(provider =>
+            !this.isDefaultApiProvider(provider)
+        );
+
+        const parts = [
+            '<option value="" disabled hidden>请选择 API 供应商</option>',
+        ];
+
+        if (builtinProviders.length > 0) {
+            parts.push(
+                `<optgroup label="内置供应商">${builtinProviders.map(provider =>
+                    `<option value="${this.escapeHtml(provider.id)}">${this.escapeHtml(provider.name)}</option>`
+                ).join('')}</optgroup>`
+            );
+        }
+
+        const customOptions = customProviders.map(provider =>
+            `<option value="${this.escapeHtml(provider.id)}">${this.escapeHtml(this.deriveProviderDisplayName(provider))}</option>`
+        );
+        if (this.newApiProviderDraft) {
+            const draftLabel = this.newApiProviderDraft.name?.trim() || 'OpenAI 兼容';
+            customOptions.push(
+                `<option value="${this.escapeHtml(this.newApiProviderDraft.id)}">✦ 新建：${this.escapeHtml(draftLabel)}</option>`
+            );
+        }
+        if (customOptions.length > 0) {
+            parts.push(
+                `<optgroup label="OpenAI 兼容（第三方 / 本地）">${customOptions.join('')}</optgroup>`
+            );
+        }
+
+        providerSelect.innerHTML = parts.join('');
         this.setSelectValue(
             providerSelect,
-            this.newApiProviderDraft?.id || this.apiConfig.activeProviderId
+            this.newApiProviderDraft?.id || this.apiConfig.activeProviderId || ''
         );
     }
 
     addApiProvider() {
+        this.resetDeleteConfirmation();
         this.newApiProviderDraft = this.createDefaultApiProvider();
         this.loadApiConfigToUI();
+        document.getElementById('apiBaseUrl')?.focus?.();
+    }
+
+    async cancelApiProviderDraft() {
+        if (!this.newApiProviderDraft) return;
+        this.newApiProviderDraft = null;
+        this.hasApiPermissionDraft = false;
+        try {
+            await chrome.storage.local.remove('apiPermissionDraft');
+        } catch {}
+        const apiStatus = document.getElementById('apiStatus');
+        if (apiStatus) apiStatus.style.display = 'none';
+        this.loadApiConfigToUI();
+    }
+
+    handleDeleteProviderClick() {
+        const currentId = this.apiConfig.activeProviderId;
+        if (!currentId || this.isDefaultApiProvider(currentId) || this.newApiProviderDraft) {
+            return;
+        }
+        if (this.pendingDeleteProviderId === currentId) {
+            this.resetDeleteConfirmation();
+            void this.deleteActiveApiProvider();
+            return;
+        }
+        this.resetDeleteConfirmation();
+        this.pendingDeleteProviderId = currentId;
+        const deleteProviderBtn = document.getElementById('deleteProviderBtn');
+        if (deleteProviderBtn) {
+            deleteProviderBtn.textContent = '确认删除';
+            deleteProviderBtn.classList.add('confirming');
+        }
+        this.pendingDeleteTimer = setTimeout(() => {
+            this.resetDeleteConfirmation();
+        }, 3000);
     }
 
     async deleteActiveApiProvider() {
@@ -1063,13 +1255,23 @@ class PopupController {
             return;
         }
 
-        this.apiConfig.providers = this.apiConfig.providers.filter(provider => provider.id !== currentId);
-        this.apiConfig.activeProviderId = '';
-        this.apiConfig.requiresProviderSelection = true;
-        this.syncActiveProviderFields();
-
+        this.resetDeleteConfirmation();
         try {
-            await this.persistApiConfig();
+            const result = await chrome.storage.local.get(['apiConfig']);
+            const storedConfig = window.SubtitleConfig.normalizeApiConfig(
+                result?.apiConfig || this.apiConfig
+            );
+            storedConfig.providers = storedConfig.providers.filter(
+                provider => provider.id !== currentId
+            );
+            storedConfig.activeProviderId = '';
+            storedConfig.requiresProviderSelection = true;
+
+            const migration = window.SubtitleConfig.migrateApiConfig(storedConfig);
+            this.apiConfig = migration.config;
+            this.syncActiveProviderFields();
+
+            await chrome.storage.local.set({ apiConfig: this.apiConfig });
             await chrome.storage.local.remove('apiPermissionDraft');
             this.hasApiPermissionDraft = false;
             Toast.success('供应商已删除');
@@ -1079,19 +1281,40 @@ class PopupController {
         this.loadApiConfigToUI();
     }
 
-    async saveApiConfigFromUI() {
-        const provider = this.collectActiveProviderFromUI();
-
+    validateProviderForSubmit(provider, { requireBuiltinKey = false } = {}) {
         if (!provider) {
-            Toast.error('请先选择模型');
-            return;
+            return '请先选择 API 供应商';
+        }
+        const isDefault = this.isDefaultApiProvider(provider);
+        if (!isDefault) {
+            if (!provider.openaiBaseUrl) {
+                return '自定义模型必须填写 API Base URL 和翻译模型';
+            }
+            if (typeof window.SubtitleConfig.getApiEndpointValidationError === 'function') {
+                const urlError = window.SubtitleConfig.getApiEndpointValidationError(
+                    provider.openaiBaseUrl
+                );
+                if (urlError) {
+                    return urlError;
+                }
+            }
         }
         if (!provider.llmModel) {
-            Toast.error('请填写翻译模型');
-            return;
+            return '请填写翻译模型';
         }
-        if (!this.isDefaultApiProvider(provider) && !provider.openaiBaseUrl) {
-            Toast.error('自定义模型必须填写 API Base URL 和翻译模型');
+        if (requireBuiltinKey && isDefault && !provider.openaiApiKey) {
+            return '请填写 API Key';
+        }
+        return null;
+    }
+
+    async saveApiConfigFromUI() {
+        const provider = this.collectActiveProviderFromUI();
+        const validationError = this.validateProviderForSubmit(provider, {
+            requireBuiltinKey: false,
+        });
+        if (validationError) {
+            Toast.error(validationError);
             return;
         }
 
@@ -1103,8 +1326,11 @@ class PopupController {
             return;
         }
 
+        const isDefault = this.isDefaultApiProvider(provider);
+        if (!isDefault) {
+            provider.name = this.deriveProviderDisplayName(provider);
+        }
         if (this.newApiProviderDraft) {
-            provider.name = provider.name || '未命名供应商';
             this.apiConfig.providers.push({ ...provider });
             this.apiConfig.activeProviderId = provider.id;
             this.newApiProviderDraft = null;
@@ -1113,28 +1339,36 @@ class PopupController {
         this.apiConfig.requiresProviderSelection = false;
         await this.saveApiConfig();
         this.loadApiConfigToUI();
+
+        if (isDefault && !provider.openaiApiKey) {
+            this.showApiStatus('warning', '配置已保存；官方供应商调用前需填写 API Key');
+        } else {
+            const apiStatus = document.getElementById('apiStatus');
+            if (apiStatus) apiStatus.style.display = 'none';
+        }
     }
 
     async testApiConnection() {
         this.showApiStatus('loading', '正在验证模型调用...');
         const provider = this.collectActiveProviderFromUI();
-
-        if (!provider) {
-            this.showApiStatus('error', '请先选择模型');
-            return;
-        }
-
-        if (!provider.llmModel) {
-            this.showApiStatus('error', '请填写翻译模型');
+        const validationError = this.validateProviderForSubmit(provider, {
+            requireBuiltinKey: true,
+        });
+        if (validationError) {
+            this.showApiStatus('error', validationError);
             return;
         }
 
         try {
             await this.requestApiHostPermission(provider, true);
+            const noticeEl = document.getElementById('apiPermissionNotice');
+            if (noticeEl) noticeEl.style.display = 'none';
 
-            // 测试现有供应商时同步最新配置
+            // 测试现有供应商时同步最新配置，并清理权限草稿避免下次误恢复
             if (!this.newApiProviderDraft) {
                 await this.persistApiConfig();
+                await chrome.storage.local.remove('apiPermissionDraft');
+                this.hasApiPermissionDraft = false;
             }
 
             await window.SubtitleConfig.testApiProvider(provider);

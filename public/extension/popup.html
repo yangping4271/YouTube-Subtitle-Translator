@@ -97,75 +97,89 @@
             </div>
 
             <!-- API设置标签页 -->
-            <div class="tab-content" id="apiTab">
+            <div class="tab-content" id="apiTab" data-mode="none">
                 <div class="settings-card">
                     <div class="settings-grid">
                         <!-- Provider Profile -->
                         <div class="setting-item">
                             <div class="setting-label">
-                                <span class="setting-name">当前供应商</span>
+                                <label class="setting-name" for="apiProviderSelect">API 供应商</label>
                             </div>
-                            <div class="provider-select-row">
-                                <select id="apiProviderSelect" class="setting-select">
-                                    <!-- 动态填充 -->
-                                </select>
-                                <button class="provider-icon-btn" id="addProviderBtn" title="新增供应商">+</button>
-                                <button class="provider-icon-btn danger" id="deleteProviderBtn" title="删除供应商">-</button>
+                            <select id="apiProviderSelect" class="setting-select">
+                                <!-- 动态填充：内置供应商 / OpenAI 兼容（第三方 / 本地） -->
+                            </select>
+                            <div class="provider-actions-row">
+                                <button type="button" class="subtle-action-btn provider-add-btn" id="addProviderBtn">+ 新增 OpenAI 兼容配置</button>
+                                <button type="button" class="subtle-action-btn provider-danger-btn" id="deleteProviderBtn" style="display: none;">删除</button>
+                                <button type="button" class="subtle-action-btn provider-cancel-btn" id="cancelDraftBtn" style="display: none;">取消新建</button>
                             </div>
+                            <p class="setting-hint" id="apiProviderHint" style="display: none;"></p>
                         </div>
 
-                        <!-- Provider Name -->
-                        <div class="setting-item">
+                        <!-- 未选供应商引导 -->
+                        <div class="provider-empty-guide empty-only" id="emptyProviderGuide">
+                            <p>请选择上方 <strong>OpenAI / OpenRouter / DeepSeek</strong> 内置供应商，或点击「<strong>+ 新增 OpenAI 兼容配置</strong>」接入第三方中转站、自建网关或本地服务（如 Ollama / vLLM）。</p>
+                        </div>
+
+                        <!-- Provider Name（仅第三方 OpenAI 兼容） -->
+                        <div class="setting-item custom-only">
                             <div class="setting-label">
-                                <span class="setting-name">供应商名称</span>
+                                <label class="setting-name" for="apiProviderName">配置名称</label>
+                                <span class="setting-badge">选填</span>
                             </div>
                             <input type="text" id="apiProviderName" class="config-input"
-                                placeholder="例如：自定义 API">
+                                placeholder="留空则自动使用域名，如 硅基流动 / 本地 Ollama">
                         </div>
 
-                        <!-- API Base URL -->
-                        <div class="setting-item">
+                        <!-- API Base URL（仅第三方 OpenAI 兼容） -->
+                        <div class="setting-item custom-only">
                             <div class="setting-label">
-                                <span class="setting-name">API Base URL</span>
+                                <label class="setting-name" for="apiBaseUrl">API Base URL</label>
+                                <span class="setting-badge required">必填</span>
                             </div>
                             <input type="text" id="apiBaseUrl" class="config-input" required
-                                placeholder="例如：https://api.openai.com">
+                                aria-describedby="apiBaseUrlHint"
+                                placeholder="https://api.example.com/v1">
+                            <p class="setting-hint" id="apiBaseUrlHint">自动拼接 /chat/completions；本地仅支持 localhost 或 127.0.0.1</p>
+                            <p class="setting-hint warning-hint" id="apiPermissionNotice" style="display: none;">尚未授权访问该域名，点击「保存配置」或「测试连接」授权</p>
                         </div>
 
                         <!-- API Key -->
-                        <div class="setting-item">
+                        <div class="setting-item provider-field">
                             <div class="setting-label">
-                                <span class="setting-name">API Key</span>
+                                <label class="setting-name" for="apiKey">API Key</label>
+                                <span class="setting-badge" id="apiKeyBadge"></span>
                             </div>
                             <div class="api-key-input-wrapper">
                                 <input type="password" id="apiKey" class="config-input">
-                                <button class="toggle-visibility" id="toggleApiKeyVisibility" title="显示/隐藏">
+                                <button type="button" class="toggle-visibility" id="toggleApiKeyVisibility" title="显示/隐藏">
                                     👁️
                                 </button>
                             </div>
                         </div>
 
                         <!-- LLM Model -->
-                        <div class="setting-item">
+                        <div class="setting-item provider-field">
                             <div class="setting-label">
-                                <span class="setting-name">翻译模型</span>
+                                <label class="setting-name" for="llmModel">翻译模型</label>
+                                <span class="setting-badge required">必填</span>
                             </div>
                             <input type="text" id="llmModel" class="config-input" placeholder="输入模型名称" value="" required>
                         </div>
 
                         <!-- 并发数 -->
-                        <div class="setting-item">
+                        <div class="setting-item provider-field">
                             <div class="setting-label">
-                                <span class="setting-name">并发请求数</span>
+                                <label class="setting-name" for="threadNum">并发请求数</label>
                             </div>
                             <input type="number" id="threadNum" min="1" step="1" value="6" class="config-input" inputmode="numeric">
                         </div>
                     </div>
 
                     <!-- 操作按钮 -->
-                    <div class="api-actions">
-                        <button class="action-btn test-api-btn" id="testApiBtn">测试连接</button>
-                        <button class="action-btn save-api-btn" id="saveApiBtn">保存配置</button>
+                    <div class="api-actions provider-field">
+                        <button type="button" class="action-btn test-api-btn" id="testApiBtn">测试连接</button>
+                        <button type="button" class="action-btn save-api-btn" id="saveApiBtn">保存配置</button>
                     </div>
 
                     <!-- API状态显示 -->

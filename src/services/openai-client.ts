@@ -60,13 +60,24 @@ export class OpenAIClient {
     }
   }
 
+  private getParsedHostname(): string | null {
+    try {
+      return new URL(this.baseUrl).hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * OpenCode Go 用 x-opencode-session 做路由和缓存。
-   * 优先看地址，避免存储的 providerType 与实际端点不一致。
+   * 仅按精确域名 opencode.ai（及其子域）判断，避免改地址后误向第三方发送自定义头。
    */
   private isOpenCodeEndpoint(): boolean {
-    return this.providerType === 'opencode'
-      || this.getHostname().endsWith('opencode.ai');
+    const hostname = this.getParsedHostname();
+    if (hostname) {
+      return hostname === 'opencode.ai' || hostname.endsWith('.opencode.ai');
+    }
+    return this.providerType === 'opencode';
   }
 
   /**

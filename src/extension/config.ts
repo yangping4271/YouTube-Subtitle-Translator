@@ -18,7 +18,6 @@ import {
   API_CONFIG_MIGRATION_NOTICE,
   API_CONFIG_SCHEMA_VERSION,
   DEFAULT_API_PROVIDERS,
-  DEFAULT_OPENAI_COMPATIBLE_PROVIDER,
   assertApiConfigUsesRemoteEndpoints,
   getModelConcurrencyLimit,
   isDefaultApiProviderId,
@@ -57,7 +56,7 @@ export function normalizeTranslationPreferences(
 export const DEFAULT_API_CONFIG: ApiConfig = {
   schemaVersion: API_CONFIG_SCHEMA_VERSION,
   requiresProviderSelection: true,
-  providers: [...DEFAULT_API_PROVIDERS, DEFAULT_OPENAI_COMPATIBLE_PROVIDER],
+  providers: DEFAULT_API_PROVIDERS,
   openaiBaseUrl: '',
   openaiApiKey: '',
   llmModel: '',
@@ -268,6 +267,7 @@ declare global {
       normalizeConcurrency: PopupConfigBridge['normalizeConcurrency'];
       getModelConcurrencyLimit: typeof getModelConcurrencyLimit;
       normalizeApiBaseUrl: PopupConfigBridge['normalizeApiBaseUrl'];
+      getApiEndpointValidationError: PopupConfigBridge['getApiEndpointValidationError'];
       normalizeApiConfig: typeof normalizeApiConfig;
       migrateApiConfig: typeof migrateApiConfig;
       getApiHostPermissionPattern: PopupConfigBridge['getApiHostPermissionPattern'];

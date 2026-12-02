@@ -9,10 +9,11 @@ import {
   isRemoteApiBaseUrl,
 } from './api-url.js';
 
-export const API_CONFIG_SCHEMA_VERSION = 6;
+export const API_CONFIG_SCHEMA_VERSION = 7;
 export const API_CONFIG_MIGRATION_NOTICE = '请选择 API 供应商并填写兼容的 API 地址和模型。';
 export const MAX_API_CONCURRENCY = 2500;
 const PROVIDER_SELECTION_SCHEMA_VERSION = 4;
+const LEGACY_OPENCODE_REMOVAL_SCHEMA_VERSION = 6;
 const PREVIOUS_DEFAULT_CONCURRENCY = 3;
 
 export const MODEL_CONCURRENCY_LIMITS: Record<string, number> = {
@@ -53,18 +54,6 @@ export const DEFAULT_API_PROVIDERS: ApiProviderConfig[] = [
   },
 ];
 
-/** 默认提供的通用第三方 OpenAI 兼容配置（可自由编辑名称/URL/模型，也可删除）。 */
-export const DEFAULT_OPENAI_COMPATIBLE_PROVIDER: ApiProviderConfig = {
-  id: 'openai-compatible',
-  name: 'OpenAI 兼容',
-  providerType: 'custom',
-  openaiBaseUrl: '',
-  openaiApiKey: '',
-  llmModel: '',
-  threadNum: DEFAULT_CONCURRENCY,
-  disableThinking: true,
-};
-
 export const DEFAULT_API_PROVIDER_IDS = DEFAULT_API_PROVIDERS.map(provider => provider.id);
 
 export function isDefaultApiProviderId(providerId = ''): boolean {
@@ -101,13 +90,16 @@ function getUrlParts(baseUrl = ''): { hostname: string; pathParts: Set<string> }
   }
 }
 
+function isExactOrSubdomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
 function inferProviderType(baseUrl = ''): ApiProviderType {
-  const normalizedBaseUrl = baseUrl.toLowerCase();
   const { hostname, pathParts } = getUrlParts(baseUrl);
-  if (hostname.endsWith('openrouter.ai') || pathParts.has('openrouter') || normalizedBaseUrl.includes('openrouter.ai')) return 'openrouter';
-  if (hostname.endsWith('opencode.ai') || normalizedBaseUrl.includes('opencode.ai')) return 'opencode';
-  if (hostname.endsWith('deepseek.com') || normalizedBaseUrl.includes('deepseek.com')) return 'deepseek';
-  if (hostname === 'api.openai.com' || normalizedBaseUrl.includes('api.openai.com')) return 'openai';
+  if (isExactOrSubdomain(hostname, 'openrouter.ai') || pathParts.has('openrouter')) return 'openrouter';
+  if (isExactOrSubdomain(hostname, 'opencode.ai')) return 'opencode';
+  if (isExactOrSubdomain(hostname, 'deepseek.com')) return 'deepseek';
+  if (hostname === 'api.openai.com') return 'openai';
   return 'custom';
 }
 
@@ -117,10 +109,14 @@ function normalizeThreadNum(value: unknown, model = ''): number {
 
 function normalizeProvider(provider: ApiProviderConfig): ApiProviderConfig {
   const openaiBaseUrl = typeof provider.openaiBaseUrl === 'string' ? provider.openaiBaseUrl : '';
+  const isDefault = isDefaultApiProviderId(provider.id);
   return {
     id: provider.id,
     name: provider.name || '未命名供应商',
-    providerType: provider.providerType || inferProviderType(openaiBaseUrl),
+    // 非内置项始终按当前 URL 动态推断，避免修改 URL 后残留旧 providerType（如 opencode）导致发错请求头。
+    providerType: isDefault
+      ? (provider.providerType || inferProviderType(openaiBaseUrl))
+      : inferProviderType(openaiBaseUrl),
     openaiBaseUrl,
     openaiApiKey: provider.openaiApiKey || '',
     llmModel: provider.llmModel || '',
@@ -130,16 +126,10 @@ function normalizeProvider(provider: ApiProviderConfig): ApiProviderConfig {
 }
 
 function cloneDefaultProviders(): ApiProviderConfig[] {
-  return [
-    ...DEFAULT_API_PROVIDERS.map(provider => ({ ...provider })),
-    { ...DEFAULT_OPENAI_COMPATIBLE_PROVIDER },
-  ];
+  return DEFAULT_API_PROVIDERS.map(provider => ({ ...provider }));
 }
 
-function mergeDefaultProviders(
-  configuredProviders: ApiProviderConfig[],
-  includeDefaultCompatibleWhenNoCustom: boolean
-): ApiProviderConfig[] {
+function mergeDefaultProviders(configuredProviders: ApiProviderConfig[]): ApiProviderConfig[] {
   const configuredById = new Map(configuredProviders.map(provider => [provider.id, provider]));
   // 内置供应商的身份和地址是产品定义的一部分；模型由用户在固定供应商下自行填写。
   const defaultProviders = DEFAULT_API_PROVIDERS.map(defaultProvider => ({
@@ -152,11 +142,16 @@ function mergeDefaultProviders(
     provider => !isDefaultApiProviderId(provider.id)
   );
 
-  if (customProviders.length === 0 && includeDefaultCompatibleWhenNoCustom) {
-    return [...defaultProviders, { ...DEFAULT_OPENAI_COMPATIBLE_PROVIDER }];
-  }
-
   return [...defaultProviders, ...customProviders];
+}
+
+function isUneditedCompatiblePlaceholder(provider: ApiProviderConfig): boolean {
+  const name = (provider.name || '').trim();
+  return provider.id === 'openai-compatible'
+    && (!name || name === 'OpenAI 兼容')
+    && !provider.openaiBaseUrl.trim()
+    && !provider.openaiApiKey.trim()
+    && !provider.llmModel.trim();
 }
 
 function ensureUniqueProviders(providers: ApiProviderConfig[]): ApiProviderConfig[] {
@@ -187,18 +182,24 @@ export function migrateApiConfig(
   const clearLegacyDefaultModels = schemaVersion < PROVIDER_SELECTION_SCHEMA_VERSION;
   const migratePreviousDefaultConcurrency =
     schemaVersion === PROVIDER_SELECTION_SCHEMA_VERSION;
-  const migrateLegacyOpenCodeDefault = schemaVersion < API_CONFIG_SCHEMA_VERSION;
+  const migrateLegacyOpenCodeDefault = schemaVersion < LEGACY_OPENCODE_REMOVAL_SCHEMA_VERSION;
+  const migrateEmptyCompatiblePlaceholder = schemaVersion < API_CONFIG_SCHEMA_VERSION;
   const configuredProviders: ApiProviderConfig[] = (Array.isArray(apiConfig?.providers)
     ? apiConfig.providers
       .filter((provider): provider is ApiProviderConfig => Boolean(provider?.id))
       .map(normalizeProvider)
     : []).flatMap(provider => {
-      // 升级移除未使用的旧内置 OpenCode Go 占位项；已填过 Key 的用户配置保留为可编辑自定义项。
+      // 升级移除未使用的旧内置 OpenCode Go 占位项（锁定在 schema < 6，避免误伤 v6 后的编辑）。
       if (
         migrateLegacyOpenCodeDefault
         && provider.id === 'opencode'
         && !provider.openaiApiKey.trim()
       ) {
+        return [];
+      }
+
+      // 升级移除 v6 遗留的未编辑空壳 openai-compatible 占位项；用户填过任意字段则保留。
+      if (migrateEmptyCompatiblePlaceholder && isUneditedCompatiblePlaceholder(provider)) {
         return [];
       }
 
@@ -245,13 +246,10 @@ export function migrateApiConfig(
     && typeof apiConfig?.openaiBaseUrl === 'string'
     && apiConfig.openaiBaseUrl.trim().length > 0
     && !isRemoteApiBaseUrl(apiConfig.openaiBaseUrl);
-  const includeDefaultCompatible = supportedProviders.length === 0
-    || migrateLegacyOpenCodeDefault;
   const providers = mergeDefaultProviders(
     ensureUniqueProviders(
       supportedProviders.length > 0 ? supportedProviders : cloneDefaultProviders()
-    ),
-    includeDefaultCompatible
+    )
   );
 
   const isLegacyImplicitDefaultSelection = schemaVersion < PROVIDER_SELECTION_SCHEMA_VERSION
