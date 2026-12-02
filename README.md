@@ -4,7 +4,7 @@
 
 > [Chrome 应用商店安装](https://chromewebstore.google.com/detail/hjlgkegnhhaehngenmdiadehciihcghn) · [隐私政策](PRIVACY.md)
 
-![YouTube 播放器内双语字幕效果](docs/assets/store-main-1280x800-v2.png)
+![YouTube 播放器内双语字幕效果](docs/assets/store-main-1280x800-v3.png)
 
 ## 功能一览
 
