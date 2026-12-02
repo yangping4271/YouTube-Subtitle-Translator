@@ -140,7 +140,7 @@ describe('OpenAI-compatible config', () => {
       }],
     });
 
-    expect(config.schemaVersion).toBe(5);
+    expect(config.schemaVersion).toBe(6);
     expect(config.providers?.find(provider => provider.id === 'openai')).toMatchObject({
       llmModel: 'gpt-5.6',
       threadNum: 6,
@@ -294,7 +294,6 @@ describe('OpenAI-compatible config', () => {
       'openai',
       'openrouter',
       'deepseek',
-      'opencode',
       'local',
     ]);
     expect(config.activeProviderId).toBe('local');
@@ -868,29 +867,105 @@ describe('OpenAI-compatible config', () => {
     }
   );
 
-  it('OpenCode Go 内置供应商只填 Key 即可使用，模型仍可覆盖', () => {
+  it('默认列表提供可编辑的通用 OpenAI 兼容第三方配置，不再内置写死 OpenCode Go', () => {
     const defaults = normalizeApiConfig({});
-    const opencode = defaults.providers?.find(provider => provider.id === 'opencode');
-    expect(opencode).toMatchObject({
-      name: 'OpenCode Go',
-      providerType: 'opencode',
-      openaiBaseUrl: 'https://opencode.ai/zen/go/v1',
-      llmModel: 'deepseek-v4.1-flash',
+    expect(defaults.providers?.map(provider => provider.id)).toEqual([
+      'openai',
+      'openrouter',
+      'deepseek',
+      'openai-compatible',
+    ]);
+
+    const compatible = defaults.providers?.find(provider => provider.id === 'openai-compatible');
+    expect(compatible).toMatchObject({
+      name: 'OpenAI 兼容',
+      providerType: 'custom',
+      openaiBaseUrl: '',
+      openaiApiKey: '',
+      llmModel: '',
     });
 
     const configured = normalizeApiConfig({
+      schemaVersion: 6,
+      activeProviderId: 'openai-compatible',
+      providers: [{
+        ...compatible!,
+        name: '第三方中转',
+        openaiBaseUrl: 'https://relay.example.com/v1',
+        openaiApiKey: 'sk-relay',
+        llmModel: 'custom-model',
+      }],
+    });
+    expect(configured.activeProviderId).toBe('openai-compatible');
+    expect(configured.providerType).toBe('custom');
+    expect(configured.openaiBaseUrl).toBe('https://relay.example.com/v1');
+    expect(configured.llmModel).toBe('custom-model');
+    expect(buildTranslatorConfig(configured)).toMatchObject({
+      openaiBaseUrl: 'https://relay.example.com/v1',
+      model: 'custom-model',
+      providerType: 'custom',
+    });
+  });
+
+  it('从旧版迁移时：未填 Key 的 OpenCode Go 替换为通用 OpenAI 兼容，已填 Key 则保留为自定义项', () => {
+    const unusedLegacy = normalizeApiConfig({
       schemaVersion: 5,
       activeProviderId: 'opencode',
       providers: [{
-        ...opencode!,
-        openaiApiKey: 'oc_sk_test',
+        id: 'opencode',
+        name: 'OpenCode Go',
+        providerType: 'opencode',
+        openaiBaseUrl: 'https://opencode.ai/zen/go/v1',
+        openaiApiKey: '',
+        llmModel: 'deepseek-v4.1-flash',
+      }],
+    });
+    expect(unusedLegacy.providers?.map(provider => provider.id)).toEqual([
+      'openai',
+      'openrouter',
+      'deepseek',
+      'openai-compatible',
+    ]);
+    expect(unusedLegacy.activeProviderId).toBeUndefined();
+    expect(unusedLegacy.requiresProviderSelection).toBe(true);
+
+    const usedLegacy = normalizeApiConfig({
+      schemaVersion: 5,
+      activeProviderId: 'opencode',
+      providers: [{
+        id: 'opencode',
+        name: 'OpenCode Go',
+        providerType: 'opencode',
+        openaiBaseUrl: 'https://opencode.ai/zen/go/v1',
+        openaiApiKey: 'oc_sk_saved',
         llmModel: 'glm-5.3-flash',
       }],
     });
-    expect(configured.activeProviderId).toBe('opencode');
-    expect(configured.providerType).toBe('opencode');
-    expect(configured.llmModel).toBe('glm-5.3-flash');
-    expect(configured.openaiApiKey).toBe('oc_sk_test');
+    expect(usedLegacy.activeProviderId).toBe('opencode');
+    expect(usedLegacy.openaiApiKey).toBe('oc_sk_saved');
+    expect(usedLegacy.llmModel).toBe('glm-5.3-flash');
+    expect(usedLegacy.providers?.map(provider => provider.id)).toEqual([
+      'openai',
+      'openrouter',
+      'deepseek',
+      'opencode',
+    ]);
+  });
+
+  it('用户在 schema v6 删除通用 OpenAI 兼容项后不再强制复活', () => {
+    const afterDelete = normalizeApiConfig({
+      schemaVersion: 6,
+      providers: [
+        { id: 'openai', name: 'OpenAI', openaiBaseUrl: 'https://api.openai.com', openaiApiKey: '', llmModel: '' },
+        { id: 'openrouter', name: 'OpenRouter', openaiBaseUrl: 'https://openrouter.ai/api/v1', openaiApiKey: '', llmModel: '' },
+        { id: 'deepseek', name: 'DeepSeek', openaiBaseUrl: 'https://api.deepseek.com', openaiApiKey: '', llmModel: '' },
+      ],
+    });
+    expect(afterDelete.providers?.map(provider => provider.id)).toEqual([
+      'openai',
+      'openrouter',
+      'deepseek',
+    ]);
   });
 
   it('opencode.ai 地址的供应商推断为 opencode', () => {
@@ -963,7 +1038,7 @@ describe('OpenAI-compatible config', () => {
 
     expect(config.activeProviderId).toBeUndefined();
     expect(config.providers).toHaveLength(4);
-    expect(config.providers?.map(provider => provider.id)).toEqual(['openai', 'openrouter', 'deepseek', 'opencode']);
+    expect(config.providers?.map(provider => provider.id)).toEqual(['openai', 'openrouter', 'deepseek', 'openai-compatible']);
     expect(config).toMatchObject({
       openaiBaseUrl: '',
       llmModel: '',
@@ -1043,7 +1118,7 @@ describe('OpenAI-compatible config', () => {
       ],
     });
 
-    expect(config.providers).toHaveLength(5);
+    expect(config.providers).toHaveLength(4);
     expect(config.activeProviderId).toBe('openrouter-custom');
     expect(config.openaiApiKey).toBe('second-key');
   });

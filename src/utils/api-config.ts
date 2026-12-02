@@ -9,7 +9,7 @@ import {
   isRemoteApiBaseUrl,
 } from './api-url.js';
 
-export const API_CONFIG_SCHEMA_VERSION = 5;
+export const API_CONFIG_SCHEMA_VERSION = 6;
 export const API_CONFIG_MIGRATION_NOTICE = '请选择 API 供应商并填写兼容的 API 地址和模型。';
 export const MAX_API_CONCURRENCY = 2500;
 const PROVIDER_SELECTION_SCHEMA_VERSION = 4;
@@ -51,17 +51,19 @@ export const DEFAULT_API_PROVIDERS: ApiProviderConfig[] = [
     threadNum: DEFAULT_CONCURRENCY,
     disableThinking: true,
   },
-  {
-    id: 'opencode',
-    name: 'OpenCode Go',
-    providerType: 'opencode',
-    openaiBaseUrl: 'https://opencode.ai/zen/go/v1',
-    openaiApiKey: '',
-    llmModel: 'deepseek-v4.1-flash',
-    threadNum: DEFAULT_CONCURRENCY,
-    disableThinking: true,
-  },
 ];
+
+/** 默认提供的通用第三方 OpenAI 兼容配置（可自由编辑名称/URL/模型，也可删除）。 */
+export const DEFAULT_OPENAI_COMPATIBLE_PROVIDER: ApiProviderConfig = {
+  id: 'openai-compatible',
+  name: 'OpenAI 兼容',
+  providerType: 'custom',
+  openaiBaseUrl: '',
+  openaiApiKey: '',
+  llmModel: '',
+  threadNum: DEFAULT_CONCURRENCY,
+  disableThinking: true,
+};
 
 export const DEFAULT_API_PROVIDER_IDS = DEFAULT_API_PROVIDERS.map(provider => provider.id);
 
@@ -128,22 +130,31 @@ function normalizeProvider(provider: ApiProviderConfig): ApiProviderConfig {
 }
 
 function cloneDefaultProviders(): ApiProviderConfig[] {
-  return DEFAULT_API_PROVIDERS.map(provider => ({ ...provider }));
+  return [
+    ...DEFAULT_API_PROVIDERS.map(provider => ({ ...provider })),
+    { ...DEFAULT_OPENAI_COMPATIBLE_PROVIDER },
+  ];
 }
 
-function mergeDefaultProviders(configuredProviders: ApiProviderConfig[]): ApiProviderConfig[] {
+function mergeDefaultProviders(
+  configuredProviders: ApiProviderConfig[],
+  includeDefaultCompatibleWhenNoCustom: boolean
+): ApiProviderConfig[] {
   const configuredById = new Map(configuredProviders.map(provider => [provider.id, provider]));
   // 内置供应商的身份和地址是产品定义的一部分；模型由用户在固定供应商下自行填写。
   const defaultProviders = DEFAULT_API_PROVIDERS.map(defaultProvider => ({
     ...defaultProvider,
     openaiApiKey: configuredById.get(defaultProvider.id)?.openaiApiKey || '',
-    // 内置供应商可以带默认模型；用户只填 API Key 即可使用，模型仍可改。
     llmModel: configuredById.get(defaultProvider.id)?.llmModel || defaultProvider.llmModel,
     threadNum: configuredById.get(defaultProvider.id)?.threadNum ?? defaultProvider.threadNum,
   }));
   const customProviders = configuredProviders.filter(
     provider => !isDefaultApiProviderId(provider.id)
   );
+
+  if (customProviders.length === 0 && includeDefaultCompatibleWhenNoCustom) {
+    return [...defaultProviders, { ...DEFAULT_OPENAI_COMPATIBLE_PROVIDER }];
+  }
 
   return [...defaultProviders, ...customProviders];
 }
@@ -176,31 +187,41 @@ export function migrateApiConfig(
   const clearLegacyDefaultModels = schemaVersion < PROVIDER_SELECTION_SCHEMA_VERSION;
   const migratePreviousDefaultConcurrency =
     schemaVersion === PROVIDER_SELECTION_SCHEMA_VERSION;
+  const migrateLegacyOpenCodeDefault = schemaVersion < API_CONFIG_SCHEMA_VERSION;
   const configuredProviders: ApiProviderConfig[] = (Array.isArray(apiConfig?.providers)
     ? apiConfig.providers
       .filter((provider): provider is ApiProviderConfig => Boolean(provider?.id))
       .map(normalizeProvider)
-    : []).map(provider => {
+    : []).flatMap(provider => {
+      // 升级移除未使用的旧内置 OpenCode Go 占位项；已填过 Key 的用户配置保留为可编辑自定义项。
+      if (
+        migrateLegacyOpenCodeDefault
+        && provider.id === 'opencode'
+        && !provider.openaiApiKey.trim()
+      ) {
+        return [];
+      }
+
       if (clearLegacyDefaultModels && isDefaultApiProviderId(provider.id)) {
-        return {
+        return [{
           ...provider,
           llmModel: '',
           threadNum: DEFAULT_API_PROVIDERS.find(defaultProvider => defaultProvider.id === provider.id)?.threadNum
             ?? DEFAULT_CONCURRENCY,
-        };
+        }];
       }
 
       if (
         migratePreviousDefaultConcurrency &&
         provider.threadNum === PREVIOUS_DEFAULT_CONCURRENCY
       ) {
-        return {
+        return [{
           ...provider,
           threadNum: DEFAULT_CONCURRENCY,
-        };
+        }];
       }
 
-      return provider;
+      return [provider];
     });
 
   const supportedProviders = configuredProviders.filter(provider =>
@@ -224,10 +245,13 @@ export function migrateApiConfig(
     && typeof apiConfig?.openaiBaseUrl === 'string'
     && apiConfig.openaiBaseUrl.trim().length > 0
     && !isRemoteApiBaseUrl(apiConfig.openaiBaseUrl);
+  const includeDefaultCompatible = supportedProviders.length === 0
+    || migrateLegacyOpenCodeDefault;
   const providers = mergeDefaultProviders(
     ensureUniqueProviders(
       supportedProviders.length > 0 ? supportedProviders : cloneDefaultProviders()
-    )
+    ),
+    includeDefaultCompatible
   );
 
   const isLegacyImplicitDefaultSelection = schemaVersion < PROVIDER_SELECTION_SCHEMA_VERSION
