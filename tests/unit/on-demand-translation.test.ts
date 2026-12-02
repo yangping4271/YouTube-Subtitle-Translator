@@ -28,13 +28,9 @@ const testConfig: TranslatorConfig = {
   model: 'test-model',
   providerType: 'custom',
   targetLanguage: 'zh',
-  maxWordCountEnglish: 19,
   threadNum: 3,
   batchSize: 10,
   disableThinking: true,
-  toleranceMultiplier: 1.2,
-  warningMultiplier: 1.5,
-  maxMultiplier: 2.0,
 };
 
 function createMinuteSubtitles(minuteCount: number): SubtitleEntry[] {
@@ -325,6 +321,53 @@ describe('BrowserTranslationCoordinator on-demand lifecycle & SW wake recovery',
     expect(harness.publisher.notifyOnDemandStopped).toHaveBeenCalledWith(9, 'vid-ondemand');
     expect(await harness.store.getOnDemandSession?.()).toBeNull();
     expect(await harness.store.getVideoResult('vid-ondemand')).not.toBeNull();
+  });
+
+  it('同条数但换源字幕时签名失配，拒绝复用旧会话；缺版本旧缓存按未命中并清理', async () => {
+    const harness = createCoordinatorHarness();
+    const coordinator = harness.createCoordinator();
+
+    const subtitlesV1 = createMinuteSubtitles(4).map((s) => ({
+      startTime: s.startTime / 1000,
+      endTime: s.endTime / 1000,
+      text: s.text,
+    }));
+    const subtitlesV2 = subtitlesV1.map((s, idx) => ({
+      ...s,
+      text: idx === 0 ? 'Different caption track with same entry count.' : s.text,
+    }));
+
+    await coordinator.start({
+      videoId: 'vid-sig',
+      tabId: 1,
+      subtitles: subtitlesV1,
+      currentTime: 0,
+      apiConfig: { llmModel: 'model-a', openaiBaseUrl: 'https://api.example.com/v1', openaiApiKey: 'k' },
+    });
+    expect((await harness.store.getVideoResult('vid-sig'))?.completedBatchIndices).toEqual([0]);
+
+    // 换了相同条数但内容不同的字幕源：应重新建会话，不能复用 batch 0
+    const coordinator2 = harness.createCoordinator();
+    await coordinator2.start({
+      videoId: 'vid-sig',
+      tabId: 1,
+      subtitles: subtitlesV2,
+      currentTime: 60,
+      apiConfig: { llmModel: 'model-b', openaiBaseUrl: 'https://api.example.com/v1', openaiApiKey: 'k' },
+    });
+    expect((await harness.store.getVideoResult('vid-sig'))?.completedBatchIndices).toEqual([1]);
+
+    // 写入缺少 pipelineVersion 的旧版缓存，status() 应按未命中处理并清理
+    await harness.store.saveVideoResult('vid-legacy', {
+      videoId: 'vid-legacy',
+      timestamp: new Date().toISOString(),
+      englishSubtitles: [{ startTime: 0, endTime: 2, text: 'old' }],
+      chineseSubtitles: [{ startTime: 0, endTime: 2, text: '旧' }],
+      isComplete: true,
+    });
+    const legacyStatus = await coordinator2.status({ videoId: 'vid-legacy' });
+    expect(legacyStatus.cachedResult).toBeNull();
+    expect(harness.store.clearVideoResult).toHaveBeenCalledWith('vid-legacy');
   });
 
   it('TranslationSessionAdapter 暴露 createOnDemandSession', () => {

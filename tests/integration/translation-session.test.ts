@@ -17,13 +17,9 @@ function createConfig(overrides: Partial<TranslatorConfig> = {}): TranslatorConf
     model: 'test-model',
     providerType: 'custom',
     targetLanguage: 'zh',
-    maxWordCountEnglish: 19,
     threadNum: 3,
     batchSize: 10,
     disableThinking: true,
-    toleranceMultiplier: 1.2,
-    warningMultiplier: 1.5,
-    maxMultiplier: 2.0,
     ...overrides,
   };
 }
@@ -237,11 +233,15 @@ describe('OnDemandTranslationSession core integration', () => {
   });
 
   it('SRV3 词级字幕在断句模型改写文本时仍保持原词序和时间', async () => {
-    const wordSubtitles: SubtitleEntry[] = [
-      { index: 1, startTime: 1_000, endTime: 1_200, text: 'Hello' },
-      { index: 2, startTime: 1_200, endTime: 1_500, text: 'world' },
-      { index: 3, startTime: 1_500, endTime: 1_900, text: 'today.' },
-    ];
+    // 构造超过稀疏阈值的无标点 SRV3 词级字幕，确保触发断句模型且改写时回退原文
+    const wordSubtitles: SubtitleEntry[] = Array.from({ length: 45 }, (_, idx) => ({
+      index: idx + 1,
+      startTime: 1_000 + idx * 250,
+      endTime: 1_000 + idx * 250 + 200,
+      text: `word${idx}`,
+      granularity: 'word',
+      endTimeSource: 'explicit',
+    }));
 
     const client: ChatCompletionPort = {
       callChat: vi.fn(async (_sys, userPrompt) => {
@@ -258,9 +258,58 @@ describe('OnDemandTranslationSession core integration', () => {
 
     await session.ensurePlaybackTime(1_000);
     const result = session.getAggregatedResult();
-    expect(result.english).toEqual([
-      { index: 1, startTime: 1_000, endTime: 1_900, text: 'Hello world today.' },
-    ]);
+    expect(result.english.map((e) => e.text).join(' ')).toBe(
+      wordSubtitles.map((w) => w.text).join(' ')
+    );
+    expect(result.english[0].startTime).toBe(1_000);
+    expect(result.english.at(-1)?.endTime).toBeGreaterThanOrEqual(
+      wordSubtitles.at(-1)!.endTime
+    );
+  });
+
+  it('有标点字幕跳过断句 LLM，双轨不等长分屏时独立聚合且 partial 与 final 一致', async () => {
+    const splitCalls: string[] = [];
+    const partials: BilingualSubtitles[] = [];
+
+    const client: ChatCompletionPort = {
+      callChat: vi.fn(async (_sys, userPrompt) => {
+        if (!userPrompt.includes('<subtitles>')) {
+          splitCalls.push(userPrompt);
+          return userPrompt;
+        }
+        return JSON.stringify({
+          '1': '这套架构现已在桌面应用和命令行中进入预览阶段，并迅速成为团队和社区最喜爱的功能。',
+        });
+      }),
+    };
+
+    const session = new OnDemandTranslationSession(createConfig(), client, {
+      subtitles: [
+        {
+          index: 1,
+          startTime: 0,
+          endTime: 6_000,
+          text: 'The new architecture is now in preview.',
+          granularity: 'cue',
+          endTimeSource: 'nextStart',
+        },
+      ],
+    });
+
+    await session.ensurePlaybackTime(0, {
+      onPartialResult: (partial) => {
+        partials.push(partial);
+      },
+    });
+
+    expect(splitCalls).toHaveLength(0);
+    const finalResult = session.getAggregatedResult();
+    // 英文短保持 1 屏，中文长拆成 2 屏，双轨条数 1:2 且均完整保留
+    expect(finalResult.english).toHaveLength(1);
+    expect(finalResult.chinese).toHaveLength(2);
+    expect(finalResult.chinese.map((c) => c.index)).toEqual([1, 2]);
+    expect(partials).toHaveLength(1);
+    expect(partials[0]).toEqual(finalResult);
   });
 
   it('空字幕构建按需会话时抛出明确错误', () => {

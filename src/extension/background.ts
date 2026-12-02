@@ -328,7 +328,18 @@ class SubtitleExtensionBackground {
           break;
 
         case 'getTranslationStatus': {
-          const status = await this.translationCoordinator.status({ videoId: request.videoId });
+          let targetLanguage = request.targetLanguage;
+          if (!targetLanguage && request.videoId) {
+            const stored = await chrome.storage.local.get(['apiConfig']).catch(() => ({}));
+            const apiConfig = (stored as Record<string, unknown>).apiConfig as Partial<ApiConfig> | undefined;
+            if (apiConfig?.targetLanguage) {
+              targetLanguage = apiConfig.targetLanguage;
+            }
+          }
+          const status = await this.translationCoordinator.status({
+            videoId: request.videoId,
+            targetLanguage,
+          });
           sendResponse({
             success: true,
             status,

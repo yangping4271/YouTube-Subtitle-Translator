@@ -1,170 +1,94 @@
 /**
- * subtitle-data.ts 单元测试
+ * source-document.ts & subtitle-data.ts 单元测试
  */
 
-import { SubtitleData } from '../../src/core/subtitle-data.js';
+import { describe, expect, it } from 'vitest';
+import {
+  computePlanSignature,
+  createSourceDocument,
+  sliceSourceText,
+} from '../../src/core/source-document.js';
+import { isNonSpeechCue } from '../../src/core/subtitle-data.js';
 import type { SubtitleEntry } from '../../src/types/index.js';
 
-describe('SubtitleData', () => {
-  describe('splitToWordSegments', () => {
-    it('应该将句子分割成单词，并保留标点作为单独的单词', () => {
-      const input: SubtitleEntry[] = [
-        {
-          index: 1,
-          startTime: 0,
-          endTime: 3000,
-          text: "Hello world. How are you?"
-        }
-      ];
-
-      const data = new SubtitleData(input);
-      const result = data.splitToWordSegments();
-      const segments = result.getSegments();
-
-      // 应该包含: Hello, world, ., How, are, you, ?
-      expect(segments.length).toBe(7);
-      expect(segments[0].text).toBe('Hello');
-      expect(segments[1].text).toBe('world');
-      expect(segments[2].text).toBe('.');
-      expect(segments[3].text).toBe('How');
-      expect(segments[4].text).toBe('are');
-      expect(segments[5].text).toBe('you');
-      expect(segments[6].text).toBe('?');
-    });
-
-    it('应该为每个单词和标点分配时间戳', () => {
-      const input: SubtitleEntry[] = [
-        {
-          index: 1,
-          startTime: 0,
-          endTime: 1000,
-          text: "Hi."
-        }
-      ];
-
-      const data = new SubtitleData(input);
-      const result = data.splitToWordSegments();
-      const segments = result.getSegments();
-
-      expect(segments.length).toBe(2);
-      expect(segments[0].text).toBe('Hi');
-      expect(segments[0].startTime).toBe(0);
-      expect(segments[0].endTime).toBeGreaterThan(0);
-      expect(segments[0].endTime).toBeLessThanOrEqual(1000);
-
-      expect(segments[1].text).toBe('.');
-      expect(segments[1].startTime).toBeGreaterThanOrEqual(0);
-      expect(segments[1].endTime).toBe(1000);
-    });
-
-    it('短片段中的所有 token 都保持正时长', () => {
-      const segments = new SubtitleData([{
+describe('SourceDocument 无损源字幕建模', () => {
+  it('保留附着标点、版本号、百分比、C++、foo(bar) 与连续重复词，并精确记录原 cue 边界', () => {
+    const input: SubtitleEntry[] = [
+      {
         index: 1,
         startTime: 0,
-        endTime: 100,
-        text: 'one two three four',
-      }]).splitToWordSegments().getSegments();
+        endTime: 3000,
+        text: 'GPT-5.6 uses Python 3.12.1, C++, foo(bar) and 30% very very fast.',
+        granularity: 'cue',
+        endTimeSource: 'nextStart',
+      },
+      {
+        index: 2,
+        startTime: 3000,
+        endTime: 6000,
+        text: 'Next cue starts right here.',
+        granularity: 'cue',
+        endTimeSource: 'default',
+      },
+    ];
 
-      expect(segments).toHaveLength(4);
-      expect(segments.every(segment => segment.endTime > segment.startTime)).toBe(true);
-      expect(segments.at(-1)?.endTime).toBe(100);
-    });
+    const doc = createSourceDocument(input);
+    expect(doc.granularity).toBe('cue');
+    expect(doc.cueStarts).toEqual([0, 11]);
+    expect(doc.tokens[0].isCueStart).toBe(true);
+    expect(doc.tokens[0].startTime).toBe(0);
+    expect(doc.tokens[10].isCueEnd).toBe(true);
+    expect(doc.tokens[10].endTime).toBe(3000);
+    expect(doc.tokens[11].isCueStart).toBe(true);
+    expect(doc.tokens[11].startTime).toBe(3000);
+    expect(sliceSourceText(doc, 0, 11)).toBe(input[0].text);
+    expect(sliceSourceText(doc, 11, doc.tokens.length)).toBe(input[1].text);
+  });
 
-    it('应该处理多种标点符号', () => {
-      const input: SubtitleEntry[] = [
-        {
-          index: 1,
-          startTime: 0,
-          endTime: 2000,
-          text: "Hello, world! How are you?"
-        }
-      ];
+  it('真实词级源（SRV3）保持原词时间戳并提取 ≥250ms 的真实停顿中点', () => {
+    const words: SubtitleEntry[] = [
+      { index: 1, startTime: 0, endTime: 200, text: 'Hello' },
+      { index: 2, startTime: 220, endTime: 450, text: 'world,' },
+      { index: 3, startTime: 850, endTime: 1050, text: 'welcome' },
+      { index: 4, startTime: 1100, endTime: 1400, text: 'back.' },
+    ];
 
-      const data = new SubtitleData(input);
-      const result = data.splitToWordSegments();
-      const segments = result.getSegments();
+    const doc = createSourceDocument(words);
+    expect(doc.granularity).toBe('word');
+    expect(doc.tokens.every((t) => !t.timeEstimated)).toBe(true);
+    expect(doc.realPausesMs).toEqual([650]);
+    expect(sliceSourceText(doc, 0, doc.tokens.length)).toBe('Hello world, welcome back.');
+  });
 
-      const texts = segments.map(s => s.text);
-      expect(texts).toContain(',');
-      expect(texts).toContain('!');
-      expect(texts).toContain('?');
-    });
+  it('过滤整段声音提示，保留 [React] 和 foo(bar)', () => {
+    expect(isNonSpeechCue('[music]')).toBe(true);
+    expect(isNonSpeechCue('(snorts)')).toBe(true);
+    expect(isNonSpeechCue('[React]')).toBe(false);
 
-    it('应该处理连续的标点符号', () => {
-      const input: SubtitleEntry[] = [
-        {
-          index: 1,
-          startTime: 0,
-          endTime: 1000,
-          text: "Wait... Really?!"
-        }
-      ];
+    const doc = createSourceDocument([
+      { index: 1, startTime: 0, endTime: 100, text: '[music]' },
+      { index: 2, startTime: 100, endTime: 200, text: '[React]' },
+      { index: 3, startTime: 200, endTime: 300, text: '(snorts)' },
+      { index: 4, startTime: 300, endTime: 400, text: 'works' },
+    ]);
 
-      const data = new SubtitleData(input);
-      const result = data.splitToWordSegments();
-      const segments = result.getSegments();
+    expect(doc.tokens.map((t) => t.text)).toEqual(['[React]', 'works']);
+  });
 
-      const texts = segments.map(s => s.text);
-      expect(texts).toContain('Wait');
-      expect(texts).toContain('.');
-      expect(texts).toContain('Really');
-      expect(texts).toContain('?');
-      expect(texts).toContain('!');
-    });
+  it('planSignature 随源文本、时间、粒度或目标语言变化而改变', () => {
+    const base: SubtitleEntry[] = [
+      { index: 1, startTime: 0, endTime: 2000, text: 'Hello world.', granularity: 'cue', endTimeSource: 'nextStart' },
+    ];
+    const doc1 = createSourceDocument(base);
+    const docChangedText = createSourceDocument([
+      { ...base[0], text: 'Hello there.' },
+    ]);
+    const docChangedTiming = createSourceDocument([
+      { ...base[0], endTime: 2500 },
+    ]);
 
-    it('应该保留模型版本号、小数和语义版本号中的点号', () => {
-      const input: SubtitleEntry[] = [
-        {
-          index: 1,
-          startTime: 0,
-          endTime: 3000,
-          text: 'GPT-5.6 uses Python 3.12.1 and scores 9.8.'
-        }
-      ];
-
-      const segments = new SubtitleData(input).splitToWordSegments().getSegments();
-      const texts = segments.map(segment => segment.text);
-
-      expect(texts).toContain('5.6');
-      expect(texts).toContain('3.12.1');
-      expect(texts).toContain('9.8');
-      expect(texts.filter(text => text === '.')).toHaveLength(1);
-    });
-
-    it('应该完整保留百分比 token', () => {
-      const input: SubtitleEntry[] = [
-        {
-          index: 1,
-          startTime: 0,
-          endTime: 3000,
-          text: '30% increased to 95% while GPT-5.6 stayed stable.'
-        }
-      ];
-
-      const texts = new SubtitleData(input)
-        .splitToWordSegments()
-        .getSegments()
-        .map(segment => segment.text);
-
-      expect(texts).toContain('30%');
-      expect(texts).toContain('95%');
-      expect(texts).toContain('5.6');
-    });
-
-    it('应该过滤整段声音提示，但保留其他方括号文本', () => {
-      const input: SubtitleEntry[] = [
-        { index: 1, startTime: 0, endTime: 100, text: '[music]' },
-        { index: 2, startTime: 100, endTime: 200, text: '[React]' },
-        { index: 3, startTime: 200, endTime: 300, text: '(snorts)' },
-        { index: 4, startTime: 300, endTime: 400, text: 'works' },
-      ];
-
-      const texts = new SubtitleData(input)
-        .splitToWordSegments()
-        .getSegments()
-        .map(segment => segment.text);
-
-      expect(texts).toEqual(['React', 'works']);
-    });
+    expect(computePlanSignature(doc1, 'zh')).not.toBe(computePlanSignature(doc1, 'ja'));
+    expect(computePlanSignature(doc1, 'zh')).not.toBe(computePlanSignature(docChangedText, 'zh'));
+    expect(computePlanSignature(doc1, 'zh')).not.toBe(computePlanSignature(docChangedTiming, 'zh'));
   });
 });

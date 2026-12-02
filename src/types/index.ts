@@ -6,12 +6,20 @@
 
 import type { CancellationSignal } from '../utils/cancellation.js';
 
+/** 源字幕时间戳粒度 */
+export type SubtitleTimingGranularity = 'word' | 'cue' | 'unknown';
+
+/** 源字幕结束时间来源 */
+export type SubtitleEndTimeSource = 'explicit' | 'nextStart' | 'default';
+
 /** 原始字幕条目 */
 export interface SubtitleEntry {
   index: number;
   startTime: number;  // 毫秒（整数）
   endTime: number;    // 毫秒（整数）
   text: string;
+  granularity?: SubtitleTimingGranularity;
+  endTimeSource?: SubtitleEndTimeSource;
 }
 
 /** 翻译后的字幕条目 */
@@ -27,24 +35,6 @@ export interface TranslatedEntry {
 export interface BilingualSubtitles {
   english: SubtitleEntry[];
   chinese: SubtitleEntry[];
-}
-
-/** 断句统计 */
-export interface SplitStats {
-  normal: number;      // ≤ target
-  tolerated: number;   // target < x ≤ tolerance
-  optimized: number;   // tolerance < x ≤ warning
-  forced: number;      // warning < x ≤ max
-  rejected: number;    // > max
-}
-
-/** 预分句结果 */
-export interface PreSplitSentence {
-  text: string;              // 句子文本
-  wordStartIndex: number;    // 起始单词索引
-  wordEndIndex: number;      // 结束单词索引（不含）
-  startTime: number;         // 起始时间（毫秒）
-  endTime: number;           // 结束时间（毫秒）
 }
 
 /** API 配置 */
@@ -82,15 +72,10 @@ export interface TranslatorConfig {
   model: string;
   providerType?: ApiProviderType;
   targetLanguage: string;
-  maxWordCountEnglish: number;
   threadNum: number;
   batchSize: number;
   /** 固定为 true；表示请求会优先尝试关闭思考模式。 */
   disableThinking?: boolean;
-  // 阈值倍数
-  toleranceMultiplier: number;
-  warningMultiplier: number;
-  maxMultiplier: number;
 }
 
 /** Chat API 的 JSON Schema 输出格式 */
@@ -162,6 +147,8 @@ export interface SimpleSubtitleEntry {
   startTime: number;
   endTime: number;
   text: string;
+  granularity?: SubtitleTimingGranularity;
+  endTimeSource?: SubtitleEndTimeSource;
 }
 
 /** 视频信息 */
@@ -217,6 +204,9 @@ export interface VideoSubtitleData {
   isComplete?: boolean;
   completedBatchIndices?: number[];
   totalBatches?: number;
+  pipelineVersion?: number;
+  planSignature?: string;
+  targetLanguage?: string;
 }
 
 /** 翻译进度状态 */

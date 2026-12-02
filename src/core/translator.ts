@@ -327,7 +327,8 @@ export class Translator {
     context?: TranslationContext,
     batchLabel?: string,
     signal?: CancellationSignal,
-    threadNum?: number
+    threadNum?: number,
+    options?: { normalizePunctuation?: boolean }
   ): Promise<TranslatedEntry[]> {
     const currentBatchLabel = batchLabel || '';
     const targetLanguage = getLanguageName(this.config.targetLanguage);
@@ -433,10 +434,13 @@ export class Translator {
 
     results.sort((a, b) => a.index - b.index);
 
-    // 标点符号规范化（跳过翻译为空的条目）
-    for (const entry of results) {
-      if (isChinese(this.config.targetLanguage) && entry.translation.trim()) {
-        entry.translation = normalizeChinesePunctuation(entry.translation);
+    // 标点符号规范化（跳过翻译为空的条目；调用方需在分屏后再规范化时可关闭）
+    const shouldNormalizePunctuation = options?.normalizePunctuation !== false;
+    if (shouldNormalizePunctuation) {
+      for (const entry of results) {
+        if (isChinese(this.config.targetLanguage) && entry.translation.trim()) {
+          entry.translation = normalizeChinesePunctuation(entry.translation);
+        }
       }
     }
 

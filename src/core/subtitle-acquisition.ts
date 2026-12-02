@@ -83,6 +83,7 @@ export function normalizeSubtitleTiming(
 ): SimpleSubtitleEntry[] {
   const sorted = subtitles
     .map((subtitle) => ({
+      ...subtitle,
       startTime: subtitle.startTime,
       endTime: subtitle.endTime,
       text: normalizeSubtitleText(subtitle.text),
@@ -109,24 +110,44 @@ export function normalizeSubtitleTiming(
       Number.isFinite(subtitle.endTime)
     ) {
       existing.endTime = subtitle.endTime;
+      if (subtitle.endTimeSource !== undefined) {
+        existing.endTimeSource = subtitle.endTimeSource;
+      }
+    }
+    if (existing.granularity === undefined && subtitle.granularity !== undefined) {
+      existing.granularity = subtitle.granularity;
     }
   });
 
   return deduplicated.map((subtitle, index) => {
     const next = deduplicated[index + 1];
-    const sourceEndTime = Number.isFinite(subtitle.endTime) && subtitle.endTime > subtitle.startTime
+    const hasValidSourceEnd = Number.isFinite(subtitle.endTime) && subtitle.endTime > subtitle.startTime;
+    const sourceEndTime = hasValidSourceEnd
       ? subtitle.endTime
       : next && next.startTime > subtitle.startTime
         ? next.startTime
         : subtitle.startTime + 5;
+    const clampedToNext = Boolean(next && next.startTime > subtitle.startTime && next.startTime < sourceEndTime);
     const endTime = next && next.startTime > subtitle.startTime
       ? Math.min(sourceEndTime, next.startTime)
       : sourceEndTime;
 
-    return {
-      ...subtitle,
+    const normalized: SimpleSubtitleEntry = {
+      startTime: subtitle.startTime,
       endTime,
+      text: subtitle.text,
     };
+    if (subtitle.granularity !== undefined) {
+      normalized.granularity = subtitle.granularity;
+    }
+    if (subtitle.endTimeSource !== undefined) {
+      normalized.endTimeSource = !hasValidSourceEnd
+        ? (next && next.startTime > subtitle.startTime ? 'nextStart' : 'default')
+        : clampedToNext
+          ? 'nextStart'
+          : subtitle.endTimeSource;
+    }
+    return normalized;
   });
 }
 

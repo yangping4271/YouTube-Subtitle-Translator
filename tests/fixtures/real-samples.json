@@ -1,0 +1,103 @@
+{
+  "samples": [
+    {
+      "name": "manual-punctuated-tech-talk",
+      "expectSplitCalls": 0,
+      "entries": [
+        {
+          "startTime": 0,
+          "endTime": 3200,
+          "text": "Welcome back to our engineering deep dive on version 3.12.1.",
+          "granularity": "cue",
+          "endTimeSource": "nextStart"
+        },
+        {
+          "startTime": 3200,
+          "endTime": 6800,
+          "text": "First up, since introducing the new runtime last month,",
+          "granularity": "cue",
+          "endTimeSource": "nextStart"
+        },
+        {
+          "startTime": 6800,
+          "endTime": 10600,
+          "text": "we expanded C++ and TypeScript support across every desktop workflow.",
+          "granularity": "cue",
+          "endTimeSource": "nextStart"
+        },
+        {
+          "startTime": 10600,
+          "endTime": 13600,
+          "text": "Does it break legacy caches? No!",
+          "granularity": "cue",
+          "endTimeSource": "default"
+        }
+      ],
+      "translations": {
+        "Welcome back to our engineering deep dive on version 3.12.1.": "欢迎回到我们关于 3.12.1 版本的工程深度解析。",
+        "First up, since introducing the new runtime last month, we expanded C++ and TypeScript support across every desktop workflow.": "首先，自上个月推出新运行时以来，我们全面扩展了 C++ 和 TypeScript 在所有桌面工作流中的支持。",
+        "Does it break legacy caches?": "这会破坏旧缓存吗？",
+        "No!": "不会！"
+      }
+    },
+    {
+      "name": "unpunctuated-srv3-word-level",
+      "expectSplitCalls": 1,
+      "entries": [
+        { "startTime": 0, "endTime": 200, "text": "so", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 220, "endTime": 420, "text": "today", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 440, "endTime": 620, "text": "we", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 640, "endTime": 840, "text": "are", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 860, "endTime": 1080, "text": "going", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 1100, "endTime": 1240, "text": "to", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 1260, "endTime": 1460, "text": "walk", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 1480, "endTime": 1720, "text": "through", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 1740, "endTime": 1920, "text": "how", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 1940, "endTime": 2120, "text": "the", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 2140, "endTime": 2400, "text": "streaming", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 2420, "endTime": 2680, "text": "subtitle", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 2700, "endTime": 2980, "text": "pipeline", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 3000, "endTime": 3240, "text": "handles", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 3260, "endTime": 3480, "text": "long", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 3500, "endTime": 3760, "text": "sentences", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 3780, "endTime": 4000, "text": "without", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 4020, "endTime": 4240, "text": "adding", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 4260, "endTime": 4480, "text": "extra", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 4500, "endTime": 4760, "text": "latency", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 5200, "endTime": 5380, "text": "and", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 5400, "endTime": 5580, "text": "then", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 5600, "endTime": 5780, "text": "we", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 5800, "endTime": 6000, "text": "will", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 6020, "endTime": 6220, "text": "verify", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 6240, "endTime": 6420, "text": "how", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 6440, "endTime": 6640, "text": "every", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 6660, "endTime": 6860, "text": "single", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 6880, "endTime": 7100, "text": "word", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 7120, "endTime": 7320, "text": "keeps", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 7340, "endTime": 7540, "text": "its", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 7560, "endTime": 7800, "text": "exact", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 7820, "endTime": 8080, "text": "original", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 8100, "endTime": 8380, "text": "timestamp", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 8400, "endTime": 8600, "text": "even", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 8620, "endTime": 8800, "text": "when", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 8820, "endTime": 9000, "text": "the", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 9020, "endTime": 9260, "text": "model", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 9280, "endTime": 9500, "text": "adds", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 9520, "endTime": 9800, "text": "commas", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 9820, "endTime": 10040, "text": "during", "granularity": "word", "endTimeSource": "explicit" },
+        { "startTime": 10060, "endTime": 10360, "text": "splitting", "granularity": "word", "endTimeSource": "explicit" }
+      ],
+      "mockSplit": "So today, we are going to walk through how the streaming subtitle pipeline handles long sentences without adding extra latency.<br>And then we will verify how every single word keeps its exact original timestamp, even when the model adds commas during splitting."
+    },
+    {
+      "name": "unpunctuated-transcript-zero-gap",
+      "expectSplitCalls": 1,
+      "entries": [
+        { "startTime": 0, "endTime": 4000, "text": "when you open a video on youtube the extension fetches the transcript", "granularity": "cue", "endTimeSource": "nextStart" },
+        { "startTime": 4000, "endTime": 8000, "text": "segments directly from the page without opening the sidebar panel at all", "granularity": "cue", "endTimeSource": "nextStart" },
+        { "startTime": 8000, "endTime": 12000, "text": "and if the captions have no punctuation we only send that sparse range", "granularity": "cue", "endTimeSource": "nextStart" },
+        { "startTime": 12000, "endTime": 16000, "text": "to the splitter model while keeping all original cue boundaries intact", "granularity": "cue", "endTimeSource": "default" }
+      ]
+    }
+  ]
+}

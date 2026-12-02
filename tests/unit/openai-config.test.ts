@@ -24,12 +24,8 @@ function createConfig(overrides: Partial<TranslatorConfig> = {}): TranslatorConf
     openaiApiKey: '',
     model: 'gemma-4-e4b-it',
     targetLanguage: 'zh',
-    maxWordCountEnglish: 19,
     threadNum: 3,
     batchSize: 20,
-    toleranceMultiplier: 1.2,
-    warningMultiplier: 1.5,
-    maxMultiplier: 2.0,
     ...overrides,
   };
 }

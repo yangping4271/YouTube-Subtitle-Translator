@@ -28,7 +28,7 @@
 ## 不能破坏的行为
 
 - 只翻译英文源字幕。字幕轨只接受 `en` 或 `en-*`，没有英文轨时必须给出明确提示，不能回退到其他语言。
-- 字幕获取按 caption track、player fallback、transcript panel 的既有策略工作；失败诊断不能阻塞成功结果。
+- 字幕获取按 transcript API、transcript panel 的既有策略工作（core 层同时保持对 SRV3 词级字幕的一等兼容）；失败诊断不能阻塞成功结果。
 - 保留字幕原文中的真实重复、顺序和时间；只能清理明确的重复记录、空白及非语音标注。
 - SRV3 词级字幕必须保持原词序和时间，不能信任会改写原文的模型输出。
 - 翻译会话必须保持有序最终结果、并发上限、取消传播、partial publication 和跨 Service Worker 恢复语义。

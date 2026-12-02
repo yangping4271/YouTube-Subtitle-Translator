@@ -1,5 +1,5 @@
 /**
- * 按需翻译会话 - 整合本地预分句/固定分批、全局并发控制、窗口调度与结果聚合
+ * 按需翻译会话 - 整合本地无损预规划、局部稀疏断句、全局并发控制、窗口调度、双轨联合分屏与结果聚合
  */
 
 import { normalizeConcurrency } from '../utils/concurrency.js';
@@ -8,8 +8,20 @@ import {
   createLinkedCancellationScope,
   type CancellationSignal,
 } from '../utils/cancellation.js';
-import { presplitByPunctuation, batchBySentenceCount, mergeSegmentsWithinBatch } from './splitter.js';
-import { SubtitleData } from './subtitle-data.js';
+import { layoutBilingualBatch } from './display-layout.js';
+import {
+  computePlanSignature,
+  createSourceDocument,
+  PIPELINE_VERSION,
+  type SourceDocument,
+  type SourceSpan,
+} from './source-document.js';
+import {
+  ON_DEMAND_BATCH_MAX_DURATION_MS,
+  planTranslationBatches,
+  resolveBatchSpans,
+  type PlannedBatch,
+} from './splitter.js';
 import { Translator } from './translator.js';
 import type {
   ChatOptions,
@@ -18,10 +30,9 @@ import type {
   TranslatedEntry,
   BilingualSubtitles,
   TranslationContext,
-  PreSplitSentence,
 } from '../types/index.js';
 
-// 按需模式采用较小均匀批次，跳播任意位置都能 1 次断句 + 1 次翻译快速出字。
+// 按需模式采用较小均匀批次，跳播任意位置都能快速出字。
 export const ON_DEMAND_BATCH_MAX_WORDS = 120;
 export const ON_DEMAND_LOOKAHEAD_MS = 90_000;
 export const ON_DEMAND_MAX_WINDOW_BATCHES = 3;
@@ -34,11 +45,10 @@ interface PendingChatRequest {
 
 /**
  * 把并发配置收敛为所有 Chat 请求共享的全局上限。
- * 外层断句、批量翻译和单条兜底翻译都必须经过这里，避免并发层叠加。
+ * 外层稀疏断句、批量翻译和单条兜底翻译都必须经过这里，避免并发层叠加。
  */
 class ChatRequestGate {
   private active = 0;
-  private peak = 0;
   private readonly waiters: PendingChatRequest[] = [];
   private readonly registrations = new Map<number, number>();
   private nextRegistrationId = 0;
@@ -65,7 +75,7 @@ class ChatRequestGate {
     }
 
     if (this.active < this.getLimit()) {
-      this.occupySlot();
+      this.active++;
       return Promise.resolve();
     }
 
@@ -96,18 +106,13 @@ class ChatRequestGate {
 
       pending.cleanup();
       pending.resolve();
-      this.occupySlot();
+      this.active++;
     }
   }
 
   private release(): void {
     this.active--;
     this.drainWaiters();
-  }
-
-  private occupySlot(): void {
-    this.active++;
-    this.peak = Math.max(this.peak, this.active);
   }
 
   async run<T>(task: () => Promise<T>, signal?: CancellationSignal): Promise<T> {
@@ -145,16 +150,13 @@ export interface ChatCompletionPort {
   ): Promise<string>;
 }
 
-export interface PreparedTranslationBatch {
-  index: number;
-  sentences: PreSplitSentence[];
-  startTime: number;
-  endTime: number;
-}
+export type PreparedTranslationBatch = PlannedBatch;
 
 export interface OnDemandTranslationPlan {
-  wordSegments: SubtitleEntry[];
+  document: SourceDocument;
   batches: PreparedTranslationBatch[];
+  planSignature: string;
+  pipelineVersion: number;
 }
 
 export interface OnDemandBatchWindow {
@@ -167,6 +169,7 @@ export interface OnDemandTranslationRequest {
   context?: TranslationContext;
   initialCompletedBatches?: Record<number, BilingualSubtitles>;
   batchMaxWords?: number;
+  batchMaxDurationMs?: number;
   lookaheadMs?: number;
   maxWindowBatches?: number;
 }
@@ -195,36 +198,29 @@ export interface OnDemandTranslationObserver {
 }
 
 /**
- * 本地确定性预分句与固定分批（零 LLM 调用）。
+ * 本地确定性预规划与固定分批（零 LLM 调用）。
  * 无论用户从哪一分钟开始看或反复拖动进度条，批次边界始终一致。
  */
 export function prepareOnDemandBatches(
   subtitles: SubtitleEntry[],
-  maxWords: number = ON_DEMAND_BATCH_MAX_WORDS
+  maxWords: number = ON_DEMAND_BATCH_MAX_WORDS,
+  maxDurationMs: number = ON_DEMAND_BATCH_MAX_DURATION_MS,
+  targetLanguage: string = 'zh'
 ): OnDemandTranslationPlan {
-  const subtitleData = new SubtitleData(subtitles);
-  if (subtitleData.length() === 0) {
+  const document = createSourceDocument(subtitles);
+  if (document.tokens.length === 0) {
     throw new Error('SRT文件为空，无法进行翻译');
   }
 
-  // YouTube SRV3 已经提供词级时间戳。再次拆词会把段落留屏时间分给
-  // 标点，导致标点越过后续单词并破坏句子边界。
-  const hasWordTimestamps = subtitleData.isWordTimestamp();
-  const wordSegmentData = hasWordTimestamps
-    ? subtitleData
-    : subtitleData.splitToWordSegments();
-  const wordSegments = wordSegmentData.getSegments();
-  const preSplitSentences = presplitByPunctuation(wordSegments);
-  const rawBatches = batchBySentenceCount(preSplitSentences, maxWords, maxWords);
+  const batches = planTranslationBatches(document, maxWords, maxDurationMs);
+  const planSignature = computePlanSignature(document, targetLanguage);
 
-  const batches: PreparedTranslationBatch[] = rawBatches.map((sentences, index) => ({
-    index,
-    sentences,
-    startTime: sentences[0]?.startTime ?? 0,
-    endTime: sentences[sentences.length - 1]?.endTime ?? 0,
-  }));
-
-  return { wordSegments, batches };
+  return {
+    document,
+    batches,
+    planSignature,
+    pipelineVersion: PIPELINE_VERSION,
+  };
 }
 
 /**
@@ -293,7 +289,9 @@ export class OnDemandTranslationSession {
   ) {
     this.plan = prepareOnDemandBatches(
       request.subtitles,
-      request.batchMaxWords ?? ON_DEMAND_BATCH_MAX_WORDS
+      request.batchMaxWords ?? ON_DEMAND_BATCH_MAX_WORDS,
+      request.batchMaxDurationMs ?? ON_DEMAND_BATCH_MAX_DURATION_MS,
+      config.targetLanguage
     );
     this.normalizedConcurrency = normalizeConcurrency(config.threadNum);
     this.lookaheadMs = request.lookaheadMs ?? ON_DEMAND_LOOKAHEAD_MS;
@@ -321,6 +319,14 @@ export class OnDemandTranslationSession {
     return this.plan.batches.length;
   }
 
+  get planSignature(): string {
+    return this.plan.planSignature;
+  }
+
+  get pipelineVersion(): number {
+    return this.plan.pipelineVersion;
+  }
+
   get hasInFlight(): boolean {
     return this.inFlight.size > 0;
   }
@@ -337,16 +343,20 @@ export class OnDemandTranslationSession {
     return Array.from(this.inFlight.keys()).sort((a, b) => a - b);
   }
 
+  /**
+   * 两条轨道独立聚合与编号，支持中英分屏条数不等（如 1:2、2:1、1:3）。
+   */
   getAggregatedResult(): BilingualSubtitles {
     const english: SubtitleEntry[] = [];
     const chinese: SubtitleEntry[] = [];
     for (const index of this.getCompletedBatchIndices()) {
       const batch = this.completedBatches.get(index);
       if (!batch) continue;
-      for (let i = 0; i < batch.english.length; i++) {
-        const nextIndex = english.length + 1;
-        english.push({ ...batch.english[i], index: nextIndex });
-        chinese.push({ ...batch.chinese[i], index: nextIndex });
+      for (const entry of batch.english) {
+        english.push({ ...entry, index: english.length + 1 });
+      }
+      for (const entry of batch.chinese) {
+        chinese.push({ ...entry, index: chinese.length + 1 });
       }
     }
     return { english, chinese };
@@ -468,19 +478,19 @@ export class OnDemandTranslationSession {
     try {
       if (signal.aborted || this.disposed) return;
 
-      const batchResult = await mergeSegmentsWithinBatch(
-        batch.sentences,
-        this.plan.wordSegments,
+      const batchSpans = await resolveBatchSpans(
+        this.plan.document,
+        batch,
         this.gatedChatCompletion,
-        this.config,
         batchNumber,
         signal
       );
 
       if (signal.aborted || this.disposed) return;
 
-      const subtitles = await this.translateBatchSegments(
-        batchResult.getSegments(),
+      const subtitles = await this.translateBatchSpans(
+        batchSpans,
+        batch.nextBatchStartTime,
         batchNumber,
         signal,
         streamPartial && Boolean(observer.onPartialResult)
@@ -537,8 +547,9 @@ export class OnDemandTranslationSession {
     }
   }
 
-  private async translateBatchSegments(
-    segments: SubtitleEntry[],
+  private async translateBatchSpans(
+    spans: SourceSpan[],
+    nextBatchStartTimeMs: number | null,
     batchNumber: number,
     signal: CancellationSignal,
     onPartialResult?: (
@@ -546,18 +557,28 @@ export class OnDemandTranslationSession {
       signal?: CancellationSignal
     ) => Promise<void> | void
   ): Promise<BilingualSubtitles> {
+    if (spans.length === 0) {
+      return { english: [], chinese: [] };
+    }
+
     const batchLabel = `按需批次${batchNumber}`;
     const translationBatchSize = Math.max(1, Math.floor(this.config.batchSize));
-    const chunks: Array<{ start: number; chunk: SubtitleEntry[]; chunkLabel: string }> = [];
-    const chunkTotal = Math.ceil(segments.length / translationBatchSize);
+    const chunks: Array<{
+      start: number;
+      chunk: SourceSpan[];
+      chunkLabel: string;
+      nextBoundaryStartTimeMs: number | null;
+    }> = [];
+    const chunkTotal = Math.ceil(spans.length / translationBatchSize);
 
-    for (let start = 0; start < segments.length; start += translationBatchSize) {
-      const end = Math.min(start + translationBatchSize, segments.length);
+    for (let start = 0; start < spans.length; start += translationBatchSize) {
+      const end = Math.min(start + translationBatchSize, spans.length);
       const chunkIndex = Math.floor(start / translationBatchSize) + 1;
       chunks.push({
         start,
-        chunk: segments.slice(start, end),
+        chunk: spans.slice(start, end),
         chunkLabel: chunkTotal > 1 ? `${batchLabel}-${chunkIndex}/${chunkTotal}` : batchLabel,
+        nextBoundaryStartTimeMs: end < spans.length ? spans[end].startTime : nextBatchStartTimeMs,
       });
     }
 
@@ -566,7 +587,12 @@ export class OnDemandTranslationSession {
     let siblingFailed = false;
 
     try {
-      const translatedChunks = await Promise.all(chunks.map(async ({ start, chunk, chunkLabel }) => {
+      const translatedChunks = await Promise.all(chunks.map(async ({
+        start,
+        chunk,
+        chunkLabel,
+        nextBoundaryStartTimeMs: chunkNextBoundaryMs,
+      }) => {
         try {
           if (siblingSignal.aborted) {
             throw createCancellationError('翻译已取消');
@@ -582,11 +608,18 @@ export class OnDemandTranslationSession {
             this.request.context,
             chunkLabel,
             siblingSignal,
-            this.config.threadNum
+            this.config.threadNum,
+            { normalizePunctuation: false }
           );
 
           if (onPartialResult && !siblingFailed && !siblingSignal.aborted) {
-            await onPartialResult(buildBilingualEntries(chunk, translatedChunk), siblingSignal);
+            const partialLayout = layoutBilingualBatch(
+              this.plan.document,
+              pairSpansWithTranslations(chunk, translatedChunk),
+              this.config.targetLanguage,
+              chunkNextBoundaryMs
+            );
+            await onPartialResult(partialLayout, siblingSignal);
           }
 
           return { start, translatedChunk };
@@ -606,8 +639,14 @@ export class OnDemandTranslationSession {
           index: start + entry.index,
         })));
       }
+      translated.sort((a, b) => a.index - b.index);
 
-      return buildBilingualEntries(segments, translated);
+      return layoutBilingualBatch(
+        this.plan.document,
+        pairSpansWithTranslations(spans, translated),
+        this.config.targetLanguage,
+        nextBatchStartTimeMs
+      );
     } finally {
       siblingScope.dispose();
       siblingScope.abort();
@@ -615,31 +654,12 @@ export class OnDemandTranslationSession {
   }
 }
 
-function buildBilingualEntries(
-  splitSegments: SubtitleEntry[],
+function pairSpansWithTranslations(
+  spans: SourceSpan[],
   translatedEntries: TranslatedEntry[]
-): BilingualSubtitles {
-  const english: SubtitleEntry[] = [];
-  const chinese: SubtitleEntry[] = [];
-
-  for (let i = 0; i < splitSegments.length; i++) {
-    const segment = splitSegments[i];
-    const entry = translatedEntries[i];
-
-    english.push({
-      index: i + 1,
-      startTime: segment.startTime,
-      endTime: segment.endTime,
-      text: entry?.original || segment.text,
-    });
-
-    chinese.push({
-      index: i + 1,
-      startTime: segment.startTime,
-      endTime: segment.endTime,
-      text: entry?.translation?.trim() || '',
-    });
-  }
-
-  return { english, chinese };
+): Array<{ span: SourceSpan; rawTranslation: string }> {
+  return spans.map((span, i) => ({
+    span,
+    rawTranslation: translatedEntries[i]?.translation ?? '',
+  }));
 }

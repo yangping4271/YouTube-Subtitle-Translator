@@ -7,6 +7,11 @@ import {
   OnDemandTranslationSession,
   type OnDemandBatchCompleteMeta,
 } from '../core/translation-session.js';
+import {
+  computePlanSignature,
+  createSourceDocument,
+  PIPELINE_VERSION,
+} from '../core/source-document.js';
 import { OpenAIClient } from '../services/openai-client.js';
 import { extractErrorMessage } from '../utils/error-handler.js';
 import type {
@@ -78,6 +83,8 @@ export interface ExtensionTranslationExecutor {
 export interface BrowserOnDemandSessionRecord {
   id: string;
   generation: number;
+  pipelineVersion?: number;
+  planSignature?: string;
   request: BrowserTranslationStartRequest;
   completedBatches: Record<number, ExtensionBilingualSubtitles>;
   updatedAt: number;
@@ -147,12 +154,29 @@ function msToSeconds(ms: number): number {
 }
 
 function toCoreSubtitles(subtitles: SimpleSubtitleEntry[]): SubtitleEntry[] {
-  return subtitles.map((subtitle, index) => ({
-    index: index + 1,
-    startTime: secondsToMs(subtitle.startTime),
-    endTime: secondsToMs(subtitle.endTime),
-    text: subtitle.text,
-  }));
+  return subtitles.map((subtitle, index) => {
+    const entry: SubtitleEntry = {
+      index: index + 1,
+      startTime: secondsToMs(subtitle.startTime),
+      endTime: secondsToMs(subtitle.endTime),
+      text: subtitle.text,
+    };
+    if (subtitle.granularity !== undefined) {
+      entry.granularity = subtitle.granularity;
+    }
+    if (subtitle.endTimeSource !== undefined) {
+      entry.endTimeSource = subtitle.endTimeSource;
+    }
+    return entry;
+  });
+}
+
+export function computeExtensionPlanSignature(
+  subtitles: SimpleSubtitleEntry[],
+  targetLanguage: string
+): string {
+  const doc = createSourceDocument(toCoreSubtitles(subtitles));
+  return computePlanSignature(doc, targetLanguage);
 }
 
 function toExtensionSubtitles(result: BilingualSubtitles): ExtensionBilingualSubtitles {
@@ -246,8 +270,11 @@ interface ActiveOnDemandRun {
   tabId?: number;
   jobId: string;
   generation: number;
+  targetLanguage: string;
+  planSignature: string;
   request: BrowserTranslationStartRequest;
   completedBatches: Record<number, ExtensionBilingualSubtitles>;
+  persistChain: Promise<void>;
 }
 
 /**
@@ -270,11 +297,14 @@ export class BrowserTranslationCoordinator {
     onPrepared?: () => void
   ): Promise<void> {
     const targetLanguage = request.targetLanguage || 'zh';
+    const planSignature = computeExtensionPlanSignature(request.subtitles, targetLanguage);
+
     if (
       this.activeOnDemand &&
       request.videoId &&
       this.activeOnDemand.videoId === request.videoId &&
-      (this.activeOnDemand.request.targetLanguage || 'zh') === targetLanguage &&
+      this.activeOnDemand.targetLanguage === targetLanguage &&
+      this.activeOnDemand.planSignature === planSignature &&
       !request.forceRestart
     ) {
       if (request.tabId !== undefined) {
@@ -298,10 +328,15 @@ export class BrowserTranslationCoordinator {
       request.videoId &&
       persisted.request.videoId === request.videoId &&
       (persisted.request.targetLanguage || 'zh') === targetLanguage &&
-      persisted.request.subtitles.length === request.subtitles.length
+      persisted.pipelineVersion === PIPELINE_VERSION &&
+      persisted.planSignature === planSignature
     );
     const initialCompletedBatches: Record<number, ExtensionBilingualSubtitles> =
       canRestorePersisted && persisted ? { ...persisted.completedBatches } : {};
+    // 未完成会话恢复时固定启动时的 provider/model，避免同一视频前后混用模型。
+    const effectiveApiConfig = canRestorePersisted && persisted?.request.apiConfig
+      ? persisted.request.apiConfig
+      : request.apiConfig;
 
     const generation = this.nextRunGeneration();
     this.lastRunGeneration = Math.max(this.lastRunGeneration, generation);
@@ -311,7 +346,7 @@ export class BrowserTranslationCoordinator {
     const session = await this.executor.createOnDemandSession({
       subtitles: request.subtitles,
       targetLanguage,
-      apiConfig: request.apiConfig,
+      apiConfig: effectiveApiConfig,
       context: request.videoInfo
         ? {
           videoTitle: request.videoInfo.ytTitle || request.videoInfo.title,
@@ -333,8 +368,11 @@ export class BrowserTranslationCoordinator {
       tabId: request.tabId,
       jobId,
       generation,
-      request: { ...request, targetLanguage },
+      targetLanguage,
+      planSignature,
+      request: { ...request, targetLanguage, apiConfig: effectiveApiConfig },
       completedBatches: initialCompletedBatches,
+      persistChain: Promise.resolve(),
     };
     this.activeOnDemand = onDemandRun;
 
@@ -342,6 +380,8 @@ export class BrowserTranslationCoordinator {
     await this.store.saveOnDemandSession({
       id: jobId,
       generation,
+      pipelineVersion: PIPELINE_VERSION,
+      planSignature,
       request: onDemandRun.request,
       completedBatches: onDemandRun.completedBatches,
       updatedAt: this.now(),
@@ -415,9 +455,22 @@ export class BrowserTranslationCoordinator {
       return false;
     }
 
+    const targetLanguage = persisted.request.targetLanguage || 'zh';
+    const expectedSignature = computeExtensionPlanSignature(
+      persisted.request.subtitles,
+      targetLanguage
+    );
+    if (
+      persisted.pipelineVersion !== PIPELINE_VERSION ||
+      persisted.planSignature !== expectedSignature
+    ) {
+      await this.clearOnDemandSessionBestEffort(persisted.id);
+      return false;
+    }
+
     const session = await this.executor.createOnDemandSession({
       subtitles: persisted.request.subtitles,
-      targetLanguage: persisted.request.targetLanguage || 'zh',
+      targetLanguage,
       apiConfig: persisted.request.apiConfig,
       context: persisted.request.videoInfo
         ? {
@@ -443,8 +496,11 @@ export class BrowserTranslationCoordinator {
       tabId: request.tabId ?? persisted.request.tabId,
       jobId: persisted.id,
       generation: persisted.generation,
+      targetLanguage,
+      planSignature: expectedSignature,
       request: persisted.request,
       completedBatches: { ...persisted.completedBatches },
+      persistChain: Promise.resolve(),
     };
     this.activeOnDemand = hydratedRun;
 
@@ -499,7 +555,7 @@ export class BrowserTranslationCoordinator {
     }
   }
 
-  async status(request: { videoId?: string } = {}): Promise<BrowserTranslationStatus> {
+  async status(request: { videoId?: string; targetLanguage?: string } = {}): Promise<BrowserTranslationStatus> {
     try {
       let progress = await this.store.getProgress();
       const isStale = progress?.isTranslating
@@ -515,12 +571,29 @@ export class BrowserTranslationCoordinator {
         || progress?.videoId === request.videoId;
       const visibleProgress = belongsToRequestedVideo ? progress : null;
 
+      let cachedResult = request.videoId
+        ? await this.store.getVideoResult(request.videoId)
+        : null;
+
+      if (cachedResult && request.videoId) {
+        const versionMismatch = cachedResult.pipelineVersion !== PIPELINE_VERSION;
+        const languageMismatch = Boolean(
+          request.targetLanguage
+          && cachedResult.targetLanguage
+          && cachedResult.targetLanguage.toLowerCase() !== request.targetLanguage.toLowerCase()
+        );
+        if (versionMismatch) {
+          await this.store.clearVideoResult(request.videoId).catch(() => {});
+          cachedResult = null;
+        } else if (languageMismatch) {
+          cachedResult = null;
+        }
+      }
+
       return {
         isTranslating: Boolean(visibleProgress?.isTranslating),
         progress: visibleProgress,
-        cachedResult: request.videoId
-          ? await this.store.getVideoResult(request.videoId)
-          : null,
+        cachedResult,
       };
     } catch (error) {
       throw new Error(`读取 Translation session 状态失败: ${extractErrorMessage(error)}`);
@@ -564,20 +637,6 @@ export class BrowserTranslationCoordinator {
         if (this.activeOnDemand !== run || run.controller.signal.aborted) return;
 
         run.completedBatches[batchIndex] = batchSubtitles;
-        const aggregated = run.session.getAggregatedResult();
-
-        if (run.videoId) {
-          await this.store.saveVideoResult(run.videoId, {
-            videoId: run.videoId,
-            timestamp: new Date(this.now()).toISOString(),
-            englishSubtitles: aggregated.english,
-            chineseSubtitles: aggregated.chinese,
-            isComplete: meta.isComplete,
-            completedBatchIndices: meta.completedBatchIndices,
-            totalBatches: meta.totalBatches,
-          });
-        }
-        if (this.activeOnDemand !== run || run.controller.signal.aborted) return;
 
         if (!meta.streamed) {
           try {
@@ -594,18 +653,41 @@ export class BrowserTranslationCoordinator {
           return;
         }
 
-        await this.saveOnDemandSessionBestEffort(run);
-        const stillTranslating = meta.inFlightBatchIndices.length > 0;
-        await this.saveProgressBestEffort({
-          isTranslating: stillTranslating,
-          activeSession: true,
-          videoId: run.videoId,
-          step: stillTranslating ? 'translate' : 'idle',
-          current: meta.completedCount,
-          total: meta.totalBatches,
-          completedBatchIndices: meta.completedBatchIndices,
-          inFlightBatchIndices: meta.inFlightBatchIndices,
-          timestamp: this.now(),
+        await this.enqueueRunPersist(run, async () => {
+          const aggregated = run.session.getAggregatedResult();
+          const completedIndices = run.session.getCompletedBatchIndices();
+          const inFlightIndices = run.session.getInFlightBatchIndices();
+          const isComplete = run.session.isComplete();
+
+          if (run.videoId) {
+            await this.store.saveVideoResult(run.videoId, {
+              videoId: run.videoId,
+              timestamp: new Date(this.now()).toISOString(),
+              englishSubtitles: aggregated.english,
+              chineseSubtitles: aggregated.chinese,
+              isComplete,
+              completedBatchIndices: completedIndices,
+              totalBatches: meta.totalBatches,
+              pipelineVersion: PIPELINE_VERSION,
+              planSignature: run.planSignature,
+              targetLanguage: run.targetLanguage,
+            });
+          }
+          if (this.activeOnDemand !== run || run.controller.signal.aborted) return;
+
+          await this.saveOnDemandSessionBestEffort(run);
+          const stillTranslating = inFlightIndices.length > 0;
+          await this.saveProgressBestEffort({
+            isTranslating: stillTranslating,
+            activeSession: true,
+            videoId: run.videoId,
+            step: stillTranslating ? 'translate' : 'idle',
+            current: completedIndices.length,
+            total: meta.totalBatches,
+            completedBatchIndices: completedIndices,
+            inFlightBatchIndices: inFlightIndices,
+            timestamp: this.now(),
+          });
         });
       },
       onError: async (error) => {
@@ -624,38 +706,55 @@ export class BrowserTranslationCoordinator {
   }
 
   private async finalizeOnDemandRun(run: ActiveOnDemandRun): Promise<void> {
-    if (this.activeOnDemand !== run) return;
-    const aggregated = run.session.getAggregatedResult();
-    const completedBatchIndices = run.session.getCompletedBatchIndices();
-    if (run.videoId) {
-      await this.store.saveVideoResult(run.videoId, {
+    await this.enqueueRunPersist(run, async () => {
+      const aggregated = run.session.getAggregatedResult();
+      const completedBatchIndices = run.session.getCompletedBatchIndices();
+      if (run.videoId) {
+        await this.store.saveVideoResult(run.videoId, {
+          videoId: run.videoId,
+          timestamp: new Date(this.now()).toISOString(),
+          englishSubtitles: aggregated.english,
+          chineseSubtitles: aggregated.chinese,
+          isComplete: true,
+          completedBatchIndices,
+          totalBatches: run.session.totalBatches,
+          pipelineVersion: PIPELINE_VERSION,
+          planSignature: run.planSignature,
+          targetLanguage: run.targetLanguage,
+        });
+      }
+      if (this.activeOnDemand !== run || run.controller.signal.aborted) return;
+      await this.publisher.publishFinal(run.tabId, aggregated, {
+        runId: run.jobId,
         videoId: run.videoId,
-        timestamp: new Date(this.now()).toISOString(),
-        englishSubtitles: aggregated.english,
-        chineseSubtitles: aggregated.chinese,
-        isComplete: true,
-        completedBatchIndices,
-        totalBatches: run.session.totalBatches,
+        signal: run.controller.signal,
       });
-    }
-    await this.publisher.publishFinal(run.tabId, aggregated, {
-      runId: run.jobId,
-      videoId: run.videoId,
-      signal: run.controller.signal,
+      await this.saveProgressBestEffort({
+        isTranslating: false,
+        completed: true,
+        activeSession: false,
+        videoId: run.videoId,
+        current: run.session.totalBatches,
+        total: run.session.totalBatches,
+        completedBatchIndices,
+        inFlightBatchIndices: [],
+        timestamp: this.now(),
+      });
+      await this.clearOnDemandSessionBestEffort(run.jobId);
+      this.disposeActiveOnDemand();
     });
-    await this.saveProgressBestEffort({
-      isTranslating: false,
-      completed: true,
-      activeSession: false,
-      videoId: run.videoId,
-      current: run.session.totalBatches,
-      total: run.session.totalBatches,
-      completedBatchIndices,
-      inFlightBatchIndices: [],
-      timestamp: this.now(),
+  }
+
+  private enqueueRunPersist(
+    run: ActiveOnDemandRun,
+    task: () => Promise<void>
+  ): Promise<void> {
+    const next = run.persistChain.then(async () => {
+      if (this.activeOnDemand !== run || run.controller.signal.aborted) return;
+      await task();
     });
-    await this.clearOnDemandSessionBestEffort(run.jobId);
-    this.disposeActiveOnDemand();
+    run.persistChain = next.catch(() => {});
+    return next;
   }
 
   private disposeActiveOnDemand(): void {
@@ -682,6 +781,8 @@ export class BrowserTranslationCoordinator {
       await this.store.saveOnDemandSession({
         id: run.jobId,
         generation: run.generation,
+        pipelineVersion: PIPELINE_VERSION,
+        planSignature: run.planSignature,
         request: run.request,
         completedBatches: run.completedBatches,
         updatedAt: this.now(),

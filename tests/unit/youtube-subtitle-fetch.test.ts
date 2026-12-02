@@ -301,8 +301,8 @@ describe('youtube subtitle fetch helpers', () => {
     });
 
     expect(subtitles).toEqual([
-      { startTime: 5, endTime: 8.5, text: 'First sentence.' },
-      { startTime: 8.5, endTime: 13.5, text: 'Second sentence.' },
+      { startTime: 5, endTime: 8.5, text: 'First sentence.', granularity: 'cue', endTimeSource: 'nextStart' },
+      { startTime: 8.5, endTime: 13.5, text: 'Second sentence.', granularity: 'cue', endTimeSource: 'default' },
     ]);
   });
 
@@ -313,8 +313,8 @@ describe('youtube subtitle fetch helpers', () => {
         { timestamp: '0:04', text: 'Current video second sentence.' },
       ],
     })).toEqual([
-      { startTime: 0, endTime: 4, text: 'Current video first sentence.' },
-      { startTime: 4, endTime: 9, text: 'Current video second sentence.' },
+      { startTime: 0, endTime: 4, text: 'Current video first sentence.', granularity: 'cue', endTimeSource: 'nextStart' },
+      { startTime: 4, endTime: 9, text: 'Current video second sentence.', granularity: 'cue', endTimeSource: 'default' },
     ]);
   });
 

@@ -38,12 +38,8 @@ function createConfig(model: string): TranslatorConfig {
     openaiApiKey: 'test-key',
     model,
     targetLanguage: 'zh',
-    maxWordCountEnglish: 19,
     threadNum: 3,
     batchSize: 20,
-    toleranceMultiplier: 1.2,
-    warningMultiplier: 1.5,
-    maxMultiplier: 2,
   };
 }
 

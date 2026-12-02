@@ -401,6 +401,8 @@ export function extractTranscriptPanelResponseSubtitles(
       startTime,
       endTime,
       text: segment.text,
+      granularity: 'cue',
+      endTimeSource: next ? 'nextStart' : 'default',
     };
   }));
 }
@@ -482,12 +484,19 @@ function readTranscriptPanelSubtitles(
     const nextTimestampText =
       nextData?.timestampText ||
       readElementText(nextSegment?.querySelector('div'));
-    const endTime = nextSegment && nextTimestampText
-      ? extractTranscriptSegmentStartTime(nextSegment) ??
+    const hasNextEnd = Boolean(nextSegment && nextTimestampText);
+    const endTime = hasNextEnd
+      ? extractTranscriptSegmentStartTime(nextSegment!) ??
         parseTranscriptTimestamp(nextTimestampText)
       : startTime + 5;
 
-    subtitles.push({ startTime, endTime, text });
+    subtitles.push({
+      startTime,
+      endTime,
+      text,
+      granularity: 'cue',
+      endTimeSource: hasNextEnd ? 'nextStart' : 'default',
+    });
   });
 
   return normalizeSubtitleTiming(subtitles);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YouTube 字幕翻译",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "YouTube 双语字幕翻译工具",
   "permissions": [
     "activeTab",

@@ -10,6 +10,7 @@ import {
   type ExtensionOnDemandSession,
   type ExtensionTranslationExecutor,
 } from '../../src/extension/translator.js';
+import { PIPELINE_VERSION } from '../../src/core/source-document.js';
 import type { TranslationProgress, VideoSubtitleData } from '../../src/types/index.js';
 
 const translatedResult: ExtensionBilingualSubtitles = {
@@ -279,6 +280,8 @@ describe('BrowserTranslationCoordinator interface', () => {
       timestamp: new Date(0).toISOString(),
       englishSubtitles: translatedResult.english,
       chineseSubtitles: translatedResult.chinese,
+      pipelineVersion: PIPELINE_VERSION,
+      targetLanguage: 'zh',
     };
     await store.saveProgress({ isTranslating: true, timestamp: 0 });
     await store.saveVideoResult('video-1', cachedResult);

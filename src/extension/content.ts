@@ -481,6 +481,7 @@ export class YouTubeSubtitleOverlay {
         textAlign: 'center',
         whiteSpace: 'pre-wrap',
         wordBreak: 'normal',
+        overflowWrap: 'anywhere',
         textWrap: 'balance',
         boxDecorationBreak: 'clone',
         WebkitBoxDecorationBreak: 'clone',

@@ -72,14 +72,10 @@ const DEFAULT_TRANSLATOR_CONFIG: TranslatorConfig = {
   model: '',
   providerType: 'custom',
   targetLanguage: 'zh',
-  maxWordCountEnglish: 19,
   threadNum: DEFAULT_CONCURRENCY,
   // 速度优先：缩小单次翻译请求，交给全局并发控制并行执行。
   batchSize: 10,
   disableThinking: true,
-  toleranceMultiplier: 1.2,
-  warningMultiplier: 1.5,
-  maxMultiplier: 2.0,
 };
 
 export function buildTranslatorConfig(
@@ -223,10 +219,6 @@ export function validateConfig(config: TranslatorConfig): string[] {
   } else {
     const endpointError = getApiEndpointValidationError(config.openaiBaseUrl);
     if (endpointError) errors.push(endpointError);
-  }
-
-  if (config.maxWordCountEnglish < 5 || config.maxWordCountEnglish > 50) {
-    errors.push('最大单词数应在 5-50 之间');
   }
 
   if (config.batchSize < 10 || config.batchSize > 100) {
