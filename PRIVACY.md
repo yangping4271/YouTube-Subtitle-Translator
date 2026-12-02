@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: March 24, 2026
+Last updated: December 2, 2026
 
 This Privacy Policy applies to the `YouTube 字幕翻译` Chrome extension.
 
@@ -13,7 +13,7 @@ This extension reads available subtitles or transcript content from the current 
 The extension may process the following data:
 
 1. API credentials provided by the user
-   - The user-configured OpenAI API key
+   - The user-configured API key (optional for auth-free local or OpenAI-compatible services)
    - The user-configured API base URL and model name
 2. YouTube page content related to the current video
    - Available subtitles or transcript text
@@ -52,7 +52,7 @@ Data is retained as follows:
 
 - local settings remain in browser storage until changed or removed by the user
 - cached subtitle results remain in browser storage until cleared, overwritten, or the extension is removed
-- translation requests are only sent when triggered by the user
+- translation requests are only sent for YouTube videos opened by the user according to the user's manual or automatic translation setting
 
 ## User control
 
