@@ -12,6 +12,7 @@ import {
 import { migrateApiConfig } from '../utils/api-config';
 import { getVideoInfo } from './transcript-core';
 import { acquireYouTubeSubtitles, detectYouTubeVideoLanguage } from './youtube-subtitle-fetch';
+import { EnglishSubtitleRequiredError } from '../core/subtitle-acquisition';
 import type {
   ApiConfig,
   SimpleSubtitleEntry,
@@ -32,6 +33,8 @@ const PLAYBACK_SYNC_INTERVAL_MS = 2000;
 const PLAYBACK_SYNC_JUMP_SECONDS = 5;
 const AUTO_DETECT_MAX_ATTEMPTS = 3;
 const AUTO_DETECT_RETRY_DELAY_MS = 500;
+const AUTO_ACQUIRE_MAX_ATTEMPTS = 3;
+const AUTO_ACQUIRE_RETRY_DELAY_MS = 600;
 
 // Chrome API 类型声明
 declare const chrome: {
@@ -116,6 +119,7 @@ export class YouTubeSubtitleOverlay {
     | 'no-api'
     | 'no-permission'
     | 'paused'
+    | 'fetch-failed'
     | null = null;
 
   private englishSettings: SubtitleStyleSettings;
@@ -131,6 +135,7 @@ export class YouTubeSubtitleOverlay {
   private resizeWindowListener: (() => void) | null = null;
   private youtubeStateObserver: MutationObserver | null = null;
   private urlChangeObserver: MutationObserver | null = null;
+  private spaNavigationListener: (() => void) | null = null;
   private subtitleSyncVideo: HTMLVideoElement | null = null;
   private subtitleVideoFrameRequestId: number | null = null;
   private subtitleAnimationFrameId: number | null = null;
@@ -499,6 +504,28 @@ export class YouTubeSubtitleOverlay {
     if (this.urlChangeObserver) {
       this.urlChangeObserver.disconnect();
     }
+    if (this.spaNavigationListener) {
+      document.removeEventListener('yt-navigate-finish', this.spaNavigationListener);
+      document.removeEventListener('yt-page-data-updated', this.spaNavigationListener);
+    }
+
+    this.spaNavigationListener = () => {
+      currentUrl = location.href;
+      this.onVideoChange();
+      const videoId = this.getVideoId();
+      if (
+        videoId &&
+        this.englishSubtitles.length === 0 &&
+        this.chineseSubtitles.length === 0 &&
+        !this.manuallyStoppedVideoIds?.has(videoId) &&
+        !this.autoAttemptedVideoIds?.has(videoId)
+      ) {
+        void this.maybeAutoStartTranslation(videoId);
+      }
+    };
+
+    document.addEventListener('yt-navigate-finish', this.spaNavigationListener);
+    document.addEventListener('yt-page-data-updated', this.spaNavigationListener);
 
     this.urlChangeObserver = new MutationObserver(() => {
       if (location.href !== currentUrl) {
@@ -1127,6 +1154,8 @@ export class YouTubeSubtitleOverlay {
       }
 
       if (detection.status !== 'ready') {
+        // 播放器元数据尚未就绪，释放标记以便 yt-navigate-finish / yt-page-data-updated 到达后补检。
+        this.autoAttemptedVideoIds?.delete(videoId);
         return;
       }
       if (!detection.hasEnglishTrack) {
@@ -1142,9 +1171,40 @@ export class YouTubeSubtitleOverlay {
         return;
       }
 
-      // 自动模式仅走静默接口，失败则静默放弃，绝不自动展开右侧转写面板打扰观看。
-      const acquired = await acquireYouTubeSubtitles(videoId, { allowPanelFallback: false });
-      if (!acquired.subtitles.length) {
+      // 自动模式仅走静默接口，SPA 切入瞬间页面数据可能稍晚就绪，做有限次重试，绝不自动展开右侧转写面板。
+      let acquiredSubtitles: SimpleSubtitleEntry[] = [];
+      for (let attempt = 1; attempt <= AUTO_ACQUIRE_MAX_ATTEMPTS; attempt++) {
+        try {
+          const acquired = await acquireYouTubeSubtitles(videoId, { allowPanelFallback: false });
+          if (acquired.subtitles.length > 0) {
+            acquiredSubtitles = acquired.subtitles;
+            break;
+          }
+        } catch (error) {
+          if (error instanceof EnglishSubtitleRequiredError) {
+            this.lastAutoSkipReason = 'no-english-track';
+            return;
+          }
+        }
+        if (attempt < AUTO_ACQUIRE_MAX_ATTEMPTS) {
+          await new Promise((resolve) => setTimeout(resolve, AUTO_ACQUIRE_RETRY_DELAY_MS));
+          if (
+            generation !== this.autoStartGeneration ||
+            this.getVideoId() !== videoId ||
+            this.manuallyStoppedVideoIds?.has(videoId)
+          ) {
+            return;
+          }
+        }
+      }
+      if (!acquiredSubtitles.length) {
+        if (
+          generation === this.autoStartGeneration &&
+          this.getVideoId() === videoId &&
+          !this.manuallyStoppedVideoIds?.has(videoId)
+        ) {
+          this.lastAutoSkipReason = 'fetch-failed';
+        }
         return;
       }
       if (
@@ -1170,7 +1230,7 @@ export class YouTubeSubtitleOverlay {
 
       await chrome.runtime.sendMessage({
         action: 'startTranslation',
-        subtitles: acquired.subtitles,
+        subtitles: acquiredSubtitles,
         targetLanguage: migration.config.targetLanguage || 'zh',
         videoId,
         apiConfig: migration.config,

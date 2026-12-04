@@ -3,6 +3,7 @@
  * 在页面上下文中运行，可访问 YouTube 的自定义元素属性
  */
 import {
+  buildTranscriptPanelParams,
   rewriteTranscriptParamsVideoId,
   rewriteTranscriptPanelParamsVideoId,
 } from '../core/youtube-transcript-params.js';
@@ -27,6 +28,10 @@ interface YouTubePlayerElement extends HTMLElement {
 
 interface YouTubeAppElement extends HTMLElement {
   resolveCommand?: (command: unknown) => unknown;
+}
+
+interface YouTubeWatchFlexyElement extends HTMLElement {
+  data?: unknown;
 }
 
 interface YouTubeDataElement extends HTMLElement {
@@ -126,6 +131,19 @@ function findTranscriptPanelRequestInData(data: unknown): TranscriptPanelRequest
   return null;
 }
 
+function getPageDataCandidates(): unknown[] {
+  const pageWindow = window as YouTubePageWindow;
+  const watchFlexy = document.querySelector('ytd-watch-flexy') as YouTubeWatchFlexyElement | null;
+  const candidates: unknown[] = [];
+  if (watchFlexy?.data) {
+    candidates.push(watchFlexy.data);
+  }
+  if (pageWindow.ytInitialData) {
+    candidates.push(pageWindow.ytInitialData);
+  }
+  return candidates;
+}
+
 function findTranscriptPanelRequest(): TranscriptPanelRequest | null {
   const transcriptButton = Array.from(document.querySelectorAll('button')).find((button) => {
     const label = `${button.getAttribute('aria-label') || ''} ${button.textContent || ''}`;
@@ -141,9 +159,14 @@ function findTranscriptPanelRequest(): TranscriptPanelRequest | null {
     }
   }
 
-  return findTranscriptPanelRequestInData(
-    (window as YouTubePageWindow).ytInitialData
-  );
+  for (const data of getPageDataCandidates()) {
+    const request = findTranscriptPanelRequestInData(data);
+    if (request) {
+      return request;
+    }
+  }
+
+  return null;
 }
 
 function findLegacyTranscriptRequest(data: unknown): LegacyTranscriptRequest | null {
@@ -338,12 +361,68 @@ window.addEventListener('YTSP_RequestTranscriptPanel', async (event) => {
   }
 
   const context = pageWindow.ytcfg?.get?.('INNERTUBE_CONTEXT');
-  const request = findTranscriptPanelRequest();
-  const legacyRequest = findLegacyTranscriptRequest(pageWindow.ytInitialData);
+  let request = findTranscriptPanelRequest();
+  let legacyRequest: LegacyTranscriptRequest | null = null;
+  for (const data of getPageDataCandidates()) {
+    legacyRequest = findLegacyTranscriptRequest(data);
+    if (legacyRequest) {
+      break;
+    }
+  }
+  if (!request && context && typeof requestedVideoId === 'string') {
+    const builtParams = buildTranscriptPanelParams(requestedVideoId);
+    if (builtParams) {
+      request = {
+        panelId: 'PAmodern_transcript_view',
+        params: builtParams,
+      };
+    }
+  }
   const clientName = pageWindow.ytcfg?.get?.('INNERTUBE_CLIENT_NAME');
   const clientVersion = pageWindow.ytcfg?.get?.('INNERTUBE_CLIENT_VERSION');
 
-  if (!request && legacyRequest) {
+  if (context && request) {
+    try {
+      const params = typeof requestedVideoId === 'string'
+        ? rewriteTranscriptPanelParamsVideoId(request.params, requestedVideoId)
+        : null;
+      if (!params) {
+        throw new Error('transcript panel params 与当前视频不匹配');
+      }
+      const authorization = await createYouTubeAuthorizationHeader();
+      const response = await fetch('/youtubei/v1/get_panel?prettyPrint=false', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Origin': 'https://www.youtube.com',
+          ...(authorization ? { Authorization: authorization } : {}),
+          ...(typeof clientName === 'string' || typeof clientName === 'number'
+            ? { 'X-Youtube-Client-Name': String(clientName) }
+            : {}),
+          ...(typeof clientVersion === 'string'
+            ? { 'X-Youtube-Client-Version': clientVersion }
+            : {}),
+        },
+        body: JSON.stringify({
+          context,
+          panelId: request.panelId,
+          params,
+        }),
+      });
+      if (response.ok) {
+        window.postMessage({
+          type: 'YTSP_TranscriptPanelResponse',
+          payload: { status: 'ok', response: await response.json(), videoId: requestedVideoId },
+        }, '*');
+        return;
+      }
+    } catch {
+      // 新版 get_panel 失败时尝试回退旧版 legacyRequest
+    }
+  }
+
+  if (legacyRequest) {
     if (typeof requestedVideoId === 'string') {
       const cachedSegments = getMarkedLegacyTranscriptSegments(requestedVideoId);
       if (cachedSegments.length > 0) {
@@ -410,52 +489,8 @@ window.addEventListener('YTSP_RequestTranscriptPanel', async (event) => {
     }
   }
 
-  if (!context || !request) {
-    window.postMessage({
-      type: 'YTSP_TranscriptPanelResponse',
-      payload: { status: 'unavailable', videoId: requestedVideoId },
-    }, '*');
-    return;
-  }
-
-  try {
-    const params = typeof requestedVideoId === 'string'
-      ? rewriteTranscriptPanelParamsVideoId(request.params, requestedVideoId)
-      : null;
-    if (!params) {
-      throw new Error('transcript panel params 与当前视频不匹配');
-    }
-    const authorization = await createYouTubeAuthorizationHeader();
-    const response = await fetch('/youtubei/v1/get_panel?prettyPrint=false', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Origin': 'https://www.youtube.com',
-        ...(authorization ? { Authorization: authorization } : {}),
-        ...(typeof clientName === 'string' || typeof clientName === 'number'
-          ? { 'X-Youtube-Client-Name': String(clientName) }
-          : {}),
-        ...(typeof clientVersion === 'string'
-          ? { 'X-Youtube-Client-Version': clientVersion }
-          : {}),
-      },
-      body: JSON.stringify({
-        context,
-        panelId: request.panelId,
-        params,
-      }),
-    });
-    window.postMessage({
-      type: 'YTSP_TranscriptPanelResponse',
-      payload: response.ok
-        ? { status: 'ok', response: await response.json(), videoId: requestedVideoId }
-        : { status: 'unavailable', videoId: requestedVideoId },
-    }, '*');
-  } catch {
-    window.postMessage({
-      type: 'YTSP_TranscriptPanelResponse',
-      payload: { status: 'unavailable', videoId: requestedVideoId },
-    }, '*');
-  }
+  window.postMessage({
+    type: 'YTSP_TranscriptPanelResponse',
+    payload: { status: 'unavailable', videoId: requestedVideoId },
+  }, '*');
 });

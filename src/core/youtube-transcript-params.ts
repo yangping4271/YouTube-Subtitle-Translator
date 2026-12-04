@@ -1,3 +1,25 @@
+/** 直接构造新版 get_panel 参数：field 149 { field 1: videoId, field 3: 1 }。 */
+export function buildTranscriptPanelParams(videoId: string): string | null {
+  if (videoId.length !== 11 || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    return null;
+  }
+  const videoBytes = new TextEncoder().encode(videoId);
+  const bytes = Uint8Array.from([
+    0xaa,
+    0x09,
+    videoBytes.length + 4,
+    0x0a,
+    videoBytes.length,
+    ...videoBytes,
+    0x18,
+    0x01,
+  ]);
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
 /** 新版 get_panel 参数：field 149 内的 field 1 是 videoId。拒绝未知结构。 */
 export function rewriteTranscriptPanelParamsVideoId(
   params: string,

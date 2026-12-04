@@ -895,6 +895,8 @@ class PopupController {
                         statusText = '需配置API';
                     } else if (response.autoSkipReason === 'no-permission') {
                         statusText = '需授权API';
+                    } else if (response.autoSkipReason === 'fetch-failed') {
+                        statusText = '自动获取失败';
                     } else if (this.translationPreferences?.triggerMode === 'auto') {
                         statusText = '自动监测中';
                     }
