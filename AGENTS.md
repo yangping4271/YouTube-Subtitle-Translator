@@ -108,6 +108,7 @@ unzip -p tmp/youtube-subtitle-v<version>.zip manifest.json
 
 ### 5. Git 提交、打标与推送
 
+- **每次完整发版都默认执行 Git 提交、打 tag 并推送到 `origin`**（无需等待用户额外提醒）。
 - 只暂存本次发布相关的文件，保留工作区中用户未提交的无关改动。
 - 提交信息沿用既有约定（如 `fix(<scope>): <summary> and release v<version>` / `feat(<scope>): <summary> and release v<version>`）。
 - 为发版提交打 tag 并推送分支与标签到 `origin`：
