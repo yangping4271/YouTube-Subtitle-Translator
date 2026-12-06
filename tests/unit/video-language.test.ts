@@ -93,6 +93,84 @@ describe('detectOriginalEnglishFromPlayerResponse', () => {
     expect(japaneseOriginal.isOriginalEnglish).toBe(false);
   });
 
+  it('中文原声视频因英文自动配音附带英文 ASR 轨时，仍判定为非原始英文视频', () => {
+    const zhLocale = detectOriginalEnglishFromPlayerResponse({
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            { languageCode: 'en', kind: 'asr' },
+            { languageCode: 'zh' },
+          ],
+          audioTracks: [
+            { defaultCaptionTrackIndex: 1 },
+            { defaultCaptionTrackIndex: 1 },
+          ],
+          defaultAudioTrackIndex: 1,
+        },
+      },
+      streamingData: {
+        adaptiveFormats: [
+          { audioTrack: { id: 'en-US.10', audioIsDefault: false, isAutoDubbed: true } },
+          { audioTrack: { id: 'zh-Hant.4', audioIsDefault: true } },
+        ],
+      },
+    }, 'fwqStUqiuuY');
+    expect(zhLocale).toEqual({
+      status: 'ready',
+      videoId: 'fwqStUqiuuY',
+      hasEnglishTrack: true,
+      isOriginalEnglish: false,
+      sourceLanguage: 'zh-Hant',
+    });
+
+    // 英文界面下自动配音轨可能被标为 audioIsDefault: true，仍须以非自动配音的原始音轨为准。
+    const enLocale = detectOriginalEnglishFromPlayerResponse({
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            { languageCode: 'zh' },
+            { languageCode: 'en', kind: 'asr' },
+          ],
+        },
+      },
+      streamingData: {
+        adaptiveFormats: [
+          { audioTrack: { id: 'en-US.10', audioIsDefault: true, isAutoDubbed: true } },
+          { audioTrack: { id: 'zh-Hant.4', audioIsDefault: false } },
+        ],
+      },
+    }, 'fwqStUqiuuY');
+    expect(enLocale).toEqual({
+      status: 'ready',
+      videoId: 'fwqStUqiuuY',
+      hasEnglishTrack: true,
+      isOriginalEnglish: false,
+      sourceLanguage: 'zh-Hant',
+    });
+  });
+
+  it('全部音轨均标记为自动配音时不将其误判为原始音轨，回退到 ASR 判定', () => {
+    const result = detectOriginalEnglishFromPlayerResponse({
+      captions: {
+        playerCaptionsTracklistRenderer: {
+          captionTracks: [
+            { languageCode: 'en' },
+            { languageCode: 'zh-Hans', kind: 'asr' },
+          ],
+        },
+      },
+      streamingData: {
+        adaptiveFormats: [
+          { audioTrack: { id: 'en-US.10', audioIsDefault: true, isAutoDubbed: true } },
+        ],
+      },
+    }, 'vid-only-dubbed');
+
+    expect(result.hasEnglishTrack).toBe(true);
+    expect(result.isOriginalEnglish).toBe(false);
+    expect(result.sourceLanguage).toBe('zh-Hans');
+  });
+
   it('无 ASR 与音轨元数据时，仅有英文轨判为英文，多语歧义保守跳过', () => {
     const onlyEnglish = detectOriginalEnglishFromPlayerResponse({
       captions: {

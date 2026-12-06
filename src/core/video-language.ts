@@ -56,17 +56,21 @@ function detectOriginalAudioLanguage(playerResponse: PlayerResponseLike): string
   }
 
   const nonDubbed = audioTracks.filter((track) => track.isAutoDubbed !== true);
+  if (nonDubbed.length === 0) {
+    return undefined;
+  }
+
   const preferred =
     nonDubbed.find((track) => track.audioIsDefault) ||
-    nonDubbed[0] ||
-    audioTracks.find((track) => track.audioIsDefault);
+    nonDubbed[0];
 
   return parseAudioTrackLanguageCode(preferred?.id);
 }
 
 /**
  * 基于 YouTube playerResponse 判定当前视频是否具备英文源字幕且原始语言为英文。
- * 优先依据 ASR 轨（始终跟随原声语言）和原始音轨语言，避免中文等视频因附带人工英文字幕误触发自动翻译。
+ * 优先依据原始（非自动配音）音轨语言，再回退到 ASR 轨，
+ * 避免中文等视频因自动配音附带的英文 ASR 轨或人工英文字幕误触发自动翻译。
  */
 export function detectOriginalEnglishFromPlayerResponse(
   playerResponse: unknown,
@@ -100,7 +104,19 @@ export function detectOriginalEnglishFromPlayerResponse(
     };
   }
 
-  // 1. ASR 自动语音识别轨反映原声语言，最可靠。
+  // 1. 优先依据原始（非自动配音）音轨语言：多音轨/自动配音视频可能为英文配音生成英文 ASR 轨。
+  const audioLanguage = detectOriginalAudioLanguage(response);
+  if (audioLanguage) {
+    return {
+      status: 'ready',
+      videoId,
+      hasEnglishTrack: true,
+      isOriginalEnglish: isEnglishLanguageCode(audioLanguage),
+      sourceLanguage: audioLanguage,
+    };
+  }
+
+  // 2. 无多音轨元数据时，ASR 自动语音识别轨反映原声语言。
   const asrTracks = captionTracks.filter((track) => track.kind === 'asr' && track.languageCode);
   if (asrTracks.length > 0) {
     const englishAsr = asrTracks.find((track) => isEnglishLanguageCode(track.languageCode));
@@ -110,18 +126,6 @@ export function detectOriginalEnglishFromPlayerResponse(
       hasEnglishTrack: true,
       isOriginalEnglish: Boolean(englishAsr),
       sourceLanguage: englishAsr?.languageCode || asrTracks[0].languageCode,
-    };
-  }
-
-  // 2. 其次依据原始（非自动配音）音轨语言。
-  const audioLanguage = detectOriginalAudioLanguage(response);
-  if (audioLanguage) {
-    return {
-      status: 'ready',
-      videoId,
-      hasEnglishTrack: true,
-      isOriginalEnglish: isEnglishLanguageCode(audioLanguage),
-      sourceLanguage: audioLanguage,
     };
   }
 
