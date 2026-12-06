@@ -12,7 +12,6 @@
 - `PRIVACY.md`：Chrome Web Store 隐私政策源文件，不要作为普通冗余文档删除。
 - `docs/assets/`：Chrome Web Store 商店素材。
 - `.mcp.json`：本项目的 Chrome DevTools MCP server 配置。
-- `.agents/skills/reuse-chrome-devtools/SKILL.md`：本项目专用的真实 Chrome 测试 Skill。涉及浏览器或扩展行为时必须先读取并遵守；不要复制到全局 Skill 目录。
 
 ## 开发原则
 
@@ -51,12 +50,6 @@ bun run test:subtitle-fixture
 - 真实浏览器端到端验证使用 Chrome DevTools MCP，不保留依赖本地密钥的手工 E2E 脚本或测试页面。
 - 可选信息缺失、兼容性降级、重试中间态和成功兜底不得输出 `warn`/`error`；只有导致当前操作或翻译任务最终失败的错误才使用错误日志和用户提示。
 
-## Chrome MCP 验证
-
-- 遵守项目内 `reuse-chrome-devtools` Skill，具体连接和回归步骤以该文件为准。
-- 首次连接前说明用途并取得明确同意，同范围复用单一持久连接；完整回归须另获明确同意。
-- 使用刚生成的 `bun run build:prod` 产物；未获同意只做本地检查，交付注明“未执行真实浏览器回归”。
-
 ## 临时文件与清理
 
 - `dist/`、`coverage/`、`tmp/`、`log/`、`.env*` 和 `youtube-subtitle-v*.zip` 都不是源码。
@@ -64,17 +57,62 @@ bun run test:subtitle-fixture
 - 历史发布 zip 不在项目根目录长期保留；需要发布时从当前源码重新构建。
 - `node_modules/` 可通过 lockfile 恢复，但日常开发保留以运行构建和测试。
 
-## 发布打包
+## 版本发布与商店提审
 
-- 商店发布只能使用 `bun run build:prod`，不能使用会生成 sourcemap 的 `bun run build`。
-- 发布前删除已有目标 zip，从当前 `dist/extension/` 重新压缩。
-- zip 根目录必须直接包含 `manifest.json`，不能多包一层目录。
-- 交付前必须检查最终 zip，而不只是检查 `dist/extension/`：
+每次发版和提交 Chrome 应用商店均按以下统一流程执行，保证操作一致：
+
+### 1. 版本号规则
+
+- 提交 Chrome 应用商店审核时，**至少升级一个修订号**（Patch，`x.y.Z`）。
+- **Patch（`x.y.Z`）** 与 **Minor（`x.Y.0`）** 可根据改动性质自行决定（缺陷修复/小改用 Patch，新增功能/较大体验改进用 Minor）。
+- **Major（`X.0.0`）** 必须先取得用户明确审批后才能升级。
+- 升版必须同步修改 `package.json` 和 `public/extension/manifest.json` 的 `version` 字段；若涉及对外功能、权限或隐私变更，同步更新 `README.md` 与 `PRIVACY.md`。
+
+### 2. 发版前验证
+
+- 执行并通过全部必选检查：
 
 ```sh
-unzip -l <zip>
-unzip -p <zip> manifest.json
+bun run typecheck
+bun run test
+bun run test:subtitle-fixture
 ```
 
-- 确认 zip 中没有 `*.map`，manifest 版本正确，权限符合预期且没有无效权限字符串。
+### 3. 生产构建与发布包硬检查
+
+- 商店发布只能使用 `bun run build:prod`，不能使用会生成 sourcemap 的 `bun run build`。
+- 构建前清空 `dist/extension/`（避免残留旧开发构建的 `*.map`）并删除已有目标 zip，从 `dist/extension/` 内直接压缩到 `tmp/youtube-subtitle-v<version>.zip`（zip 根目录必须直接包含 `manifest.json`，不能多包一层目录）：
+
+```sh
+rm -rf dist/extension tmp/youtube-subtitle-v<version>.zip
+bun run build:prod
+(cd dist/extension && zip -r ../../tmp/youtube-subtitle-v<version>.zip .)
+```
+
+- 上传与交付前必须检查最终 zip，而不只是检查 `dist/extension/`：
+
+```sh
+unzip -l tmp/youtube-subtitle-v<version>.zip
+unzip -p tmp/youtube-subtitle-v<version>.zip manifest.json
+```
+
+- 确认 zip 中没有 `*.map`，`manifest.json` 版本正确，权限符合预期且没有无效权限字符串。
 - 过去曾因使用开发构建而把 sourcemap 打入发布包，也曾出现无效权限字符串 `"permissions"`；这两项必须作为硬检查。
+
+### 4. Chrome 应用商店上传与提审
+
+- 扩展 ID：`hjlgkegnhhaehngenmdiadehciihcghn`；开发者后台：`https://chrome.google.com/webstore/devconsole`。
+- 使用 `ego-browser` 操作开发者后台；若触发 Google 身份验证/通行密钥，交由用户在浏览器中完成登录验证后再继续接管。
+- 操作步骤：进入「YouTube 字幕翻译」→「文件包」→「上传新的软件包」上传 `tmp/youtube-subtitle-v<version>.zip` → 等待处理完成后核对「草稿」表格中的版本号与权限 → 返回「商品详情」点击「提请审核」并确认「提交审核」→ 确认顶部状态变为「待审核」。
+- 提审完成后关闭 `ego-browser` TaskSpace（`task.finish({ keep: [] })`）并删除临时发布 zip（不在项目根目录长期保留历史发布 zip）。
+
+### 5. Git 提交、打标与推送
+
+- 只暂存本次发布相关的文件，保留工作区中用户未提交的无关改动。
+- 提交信息沿用既有约定（如 `fix(<scope>): <summary> and release v<version>` / `feat(<scope>): <summary> and release v<version>`）。
+- 为发版提交打 tag 并推送分支与标签到 `origin`：
+
+```sh
+git tag v<version>
+git push origin main v<version>
+```

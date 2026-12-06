@@ -32,8 +32,6 @@ TODO.md
 .agents/*
 !.agents/skills/
 .agents/skills/*
-!.agents/skills/reuse-chrome-devtools/
-!.agents/skills/reuse-chrome-devtools/SKILL.md
 .codex/
 .grok/
 skills-lock.json
